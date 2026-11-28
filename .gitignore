@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Build artifacts (готовый exe выкладывается в GitHub Releases, не в репозиторий)
+build/
+dist/
+*.log
+
+# Local IDE / OS files
+.idea/
+.vscode/
+Thumbs.db
+desktop.ini
+
+# Local data and secrets
+.env
+*.local.json
+
+# Mobile prototype (не входит в этот репозиторий)
+mobile/
