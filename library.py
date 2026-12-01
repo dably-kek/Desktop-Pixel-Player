@@ -81,13 +81,32 @@ def read_tags(path: str):
 
 
 def read_duration(path: str) -> int:
+    """Длительность в мс.
+
+    У некоторых MP3 (например, спед-ап треков) заголовок Xing врёт:
+    пишет 97 секунд, хотя в файле 30 секунд звука. Тогда плеер на
+    конце прыгает на «середину» шкалы и переключает трек.
+    Для CBR/среднего битрейта длительность можно проверить по размеру
+    файла — если расхождение большое, доверяем размеру.
+    """
     try:
         mf = mutagen.File(path)
-        if mf and getattr(mf, "info", None) and hasattr(mf.info, "length"):
-            return int(mf.info.length * 1000)
+        # MP3 без тегов — пустой dict-подобный объект, поэтому `not mf`
+        # ошибочно срабатывал. Проверяем только None.
+        if mf is None or not getattr(mf, "info", None) \
+                or not hasattr(mf.info, "length"):
+            return 0
+        length = float(mf.info.length)
+        bitrate = float(getattr(mf.info, "bitrate", 0) or 0)
+        if bitrate > 0 and length > 0:
+            approx = os.path.getsize(path) * 8.0 / bitrate
+            # большая обложка внутри тегов может искажать оценку — правим
+            # только при явном расхождении (>20%)
+            if abs(approx - length) / length > 0.20:
+                length = approx
+        return int(max(0, length) * 1000)
     except Exception:
-        pass
-    return 0
+        return 0
 
 
 class Library:
@@ -140,6 +159,21 @@ class Library:
                     self.tracks = json.load(f)
             except Exception:
                 self.tracks = []
+        # Чиним уже добавленные треки с неверной длительностью из заголовка
+        repaired = False
+        for t in self.tracks:
+            file = t.get("file")
+            if not file or not os.path.exists(file):
+                continue
+            good = read_duration(file)
+            if good <= 0:
+                continue
+            stored = int(t.get("duration") or 0)
+            if stored <= 0 or abs(stored - good) > 2000:
+                t["duration"] = good
+                repaired = True
+        if repaired:
+            self.save()
 
     def save(self):
         with open(self.lib_file, "w", encoding="utf-8") as f:
