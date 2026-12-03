@@ -2,8 +2,7 @@ from PySide6.QtCore import Qt, QTimer, QEvent, QPoint
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QDialog, QWidget, QFrame, QVBoxLayout, QHBoxLayout, QGridLayout,
-    QLabel, QPushButton, QCheckBox, QRadioButton, QSlider,
-    QApplication, QColorDialog,
+    QLabel, QPushButton, QCheckBox, QSlider, QApplication, QColorDialog,
 )
 
 from theme import ACCENTS, COLORS, set_accent, refresh_app, on_color_for
@@ -74,18 +73,6 @@ class SettingsDrawer(QDialog):
 
         self.remember_cb = QCheckBox("Запоминать громкость")
         lay.addWidget(self.remember_cb)
-
-        # --- что делать при нажатии крестика ---
-        lay.addSpacing(6)
-        close_lbl = QLabel("При закрытии окна")
-        close_lbl.setObjectName("SecondaryLabel")
-        lay.addWidget(close_lbl)
-        close_row = QHBoxLayout()
-        self.close_tray_rb = QRadioButton("Сворачивать в трей")
-        self.close_quit_rb = QRadioButton("Выключать плеер")
-        close_row.addWidget(self.close_tray_rb)
-        close_row.addWidget(self.close_quit_rb)
-        lay.addLayout(close_row)
 
         # --- размер обложек в списке треков ---
         lay.addSpacing(6)
@@ -160,12 +147,9 @@ class SettingsDrawer(QDialog):
             self._on_cover_size(snapped)
 
     # ---------------- Акцент ----------------
-    def set_values(self, gapless, remember, accent_idx, accent_hex="",
-                   cover_size=72, close_action="tray"):
+    def set_values(self, gapless, remember, accent_idx, accent_hex="", cover_size=72):
         self.gapless_cb.setChecked(gapless)
         self.remember_cb.setChecked(remember)
-        self.close_tray_rb.setChecked(close_action != "quit")
-        self.close_quit_rb.setChecked(close_action == "quit")
         self.cover_slider.setValue(max(48, min(112, int(cover_size))))
         self._accent_hex = accent_hex or ""
         if self._accent_hex:
@@ -234,8 +218,6 @@ class SettingsDrawer(QDialog):
                 "gapless": self.gapless_cb.isChecked(),
                 "remember": self.remember_cb.isChecked(),
                 "cover_size": self.cover_slider.value(),
-                "close_action": ("quit" if self.close_quit_rb.isChecked()
-                                 else "tray"),
             })
         self.close_drawer()
 

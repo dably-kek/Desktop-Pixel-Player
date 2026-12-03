@@ -8,7 +8,6 @@ DEFAULTS = {
     "remember": True,
     "volume": 70,
     "cover_size": 72,   # размер обложек в списке треков (px)
-    "close_action": "tray",  # "tray" — свернуть в трей, "quit" — выйти
 }
 
 

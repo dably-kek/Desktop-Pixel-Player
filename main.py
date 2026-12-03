@@ -11,13 +11,13 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QIcon, QKeySequence, QShortcut, QPixmap, QPainter, QPainterPath,
-    QDesktopServices, QFont, QFontMetrics, QAction,
+    QDesktopServices, QFont, QFontMetrics,
 )
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
     QLabel, QPushButton, QSlider, QListWidget, QListWidgetItem,
     QFrame, QFileDialog, QMessageBox, QStyle, QDialog,
-    QMenu, QSizePolicy, QLineEdit, QCheckBox, QSystemTrayIcon,
+    QMenu, QSizePolicy, QLineEdit, QCheckBox,
 )
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 
@@ -468,9 +468,6 @@ class MainWindow(QMainWindow):
         self.current = -1
         self.gapless = bool(self.settings.get("gapless"))
         self.remember = bool(self.settings.get("remember"))
-        self.close_action = str(self.settings.get("close_action") or "tray")
-        self._force_quit = False
-        self._tray_hint_shown = False
         # размер обложек в списке (меняется в настройках)
         self.cover_size = max(TRACK_COVER_MIN, min(
             TRACK_COVER_MAX, int(self.settings.get("cover_size") or TRACK_COVER_SIZE)))
@@ -563,7 +560,7 @@ class MainWindow(QMainWindow):
         pp.next_btn.clicked.connect(self._next)
         pp.shuffle_btn.clicked.connect(self._toggle_shuffle)
         pp.repeat_btn.clicked.connect(self._toggle_repeat)
-        pp.progress.seekRequested.connect(self._on_seek_requested)
+        pp.progress.seekRequested.connect(self.player.setPosition)
         pp.progress.seekStarted.connect(self._seek_start)
         pp.progress.seekFinished.connect(self._seek_end)
         pp.vol_slider.valueChanged.connect(self._on_volume)
@@ -634,42 +631,7 @@ class MainWindow(QMainWindow):
         else:
             self.media_keys = None
 
-        self._setup_tray()
         self._refresh_list()
-
-    # ================= Трей =================
-    def _setup_tray(self):
-        """Иконка у часов: открыть окно, play/pause, выход."""
-        self.tray = None
-        if not QSystemTrayIcon.isSystemTrayAvailable():
-            return
-        self.tray = QSystemTrayIcon(QIcon(pixel_icon(64)), self)
-        self.tray.setToolTip("Pixel Player")
-        menu = QMenu(self)
-        act_open = menu.addAction("Открыть плеер")
-        act_play = menu.addAction("Играть / пауза")
-        menu.addSeparator()
-        act_quit = menu.addAction("Выход")
-        act_open.triggered.connect(self._restore_from_tray)
-        act_play.triggered.connect(self._toggle_play)
-        act_quit.triggered.connect(self._quit_from_tray)
-        self.tray.setContextMenu(menu)
-        self.tray.activated.connect(self._on_tray_activated)
-        self.tray.show()
-
-    def _restore_from_tray(self):
-        self.show()
-        self.raise_()
-        self.activateWindow()
-
-    def _quit_from_tray(self):
-        self._force_quit = True
-        self.close()
-
-    def _on_tray_activated(self, reason):
-        if reason in (QSystemTrayIcon.ActivationReason.Trigger,
-                      QSystemTrayIcon.ActivationReason.DoubleClick):
-            self._restore_from_tray()
 
     # ================= Боковое меню =================
     def _toggle_side(self):
@@ -1418,40 +1380,20 @@ class MainWindow(QMainWindow):
         self.audio.setVolume(v / 100.0)
 
     # ================= Сигналы плеера =================
-    def _library_duration(self):
-        """Правильная длительность локального трека из библиотеки."""
-        if not self._sc_active and 0 <= self.current < len(self.library.tracks):
-            return int(self.library.tracks[self.current].get("duration") or 0)
-        return 0
-
     def _display_duration(self):
-        """Длительность для волны: у SC-треков берём метаданные,
-        у локальных — значение из библиотеки (заголовок MP3 может лгать)."""
+        """Длительность для волны: у SC-треков берём метаданные
+        (для склеенных HLS-mp3 плеер иногда оценивает её неверно)."""
         if self._sc_active and self._sc_meta_dur:
             return self._sc_meta_dur
-        lib_dur = self._library_duration()
-        if lib_dur > 0:
-            return lib_dur
         return self.player.duration()
 
     def _on_position(self, pos):
-        dur = self._display_duration()
-        if not self._sc_active and dur > 0:
-            pos = min(pos, dur)   # Qt на EndOfMedia ставит позицию в конец заголовка
-        self.player_panel.set_progress(pos, dur)
+        self.player_panel.set_progress(pos, self._display_duration())
         if self._smtc is not None:
             try:
-                self._smtc.update_timeline(pos, dur)
+                self._smtc.update_timeline(pos, self._display_duration())
             except Exception:
                 pass
-
-    def _on_seek_requested(self, ms):
-        """Перемотка с учётом исправленной длительности локального трека."""
-        dur = self._display_duration()
-        real = self.player.duration()
-        if dur > 0 and real > 0 and abs(dur - real) > 1000:
-            ms = int(ms * real / dur)
-        self.player.setPosition(ms)
 
     def _on_duration(self, dur):
         self.player_panel.set_progress(
@@ -1548,7 +1490,7 @@ class MainWindow(QMainWindow):
         accent_idx = int(self.settings.get("accent"))
         accent_hex = str(self.settings.get("accent_hex") or "")
         self._drawer.set_values(self.gapless, self.remember, accent_idx,
-                                accent_hex, self.cover_size, self.close_action)
+                                accent_hex, self.cover_size)
         self._drawer.open_drawer()
 
     def _preview_cover_size(self, size):
@@ -1575,8 +1517,6 @@ class MainWindow(QMainWindow):
         self.settings.set("remember", self.remember, save=False)
         self.settings.set("cover_size", int(vals.get("cover_size", self.cover_size)),
                           save=False)
-        self.close_action = vals.get("close_action", self.close_action)
-        self.settings.set("close_action", self.close_action, save=False)
         self.settings.save()
 
     def _accent_changed(self, idx, hexv=""):
@@ -1595,20 +1535,6 @@ class MainWindow(QMainWindow):
         self.side_panel.listw.update()
 
     def closeEvent(self, event):
-        # Крестик может либо выйти, либо просто спрятать окно в трей —
-        # при этом музыка, SMTC и медиа-клавиши продолжают работать.
-        if self.close_action == "tray" and not self._force_quit \
-                and self.tray is not None:
-            event.ignore()
-            self.hide()
-            if not self._tray_hint_shown:
-                self._tray_hint_shown = True
-                self.tray.showMessage(
-                    "Pixel Player",
-                    "Плеер свёрнут в трей. Нажми на иконку у часов, "
-                    "чтобы открыть окно.",
-                    QSystemTrayIcon.MessageIcon.Information, 3500)
-            return
         if self._smtc is not None:
             try:
                 self._smtc.close()
