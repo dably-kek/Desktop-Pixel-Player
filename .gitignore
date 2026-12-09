@@ -6,6 +6,7 @@ __pycache__/
 # Virtual environments
 venv/
 .venv/
+.venv-build/
 env/
 
 # Build artifacts (готовый exe выкладывается в GitHub Releases, не в репозиторий)

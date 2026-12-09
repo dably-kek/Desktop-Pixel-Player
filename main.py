@@ -34,6 +34,15 @@ try:
     from smtc_win import SMTC
 except Exception:
     SMTC = None
+
+# MPRIS: системные медиа-контролы Linux через D-Bus (ошибка — не фатально)
+MPRIS = None
+if sys.platform.startswith("linux"):
+    try:
+        from mpris_linux import MPRIS
+    except Exception:
+        MPRIS = None
+
 from hotkeys import GlobalMediaKeys
 from wave_progress import WaveProgress
 from drawer import SettingsDrawer
@@ -449,10 +458,12 @@ class SidePanel(QFrame):
 
 
 class SmtcBridge(QObject):
-    """Кнопки SMTC приходят из системного потока — прямой вызов Qt оттуда
-    роняет приложение. Гоним их в GUI-поток через queued-сигнал."""
+    """Кнопки системных медиа-контролов приходят из системного/D-Bus-потока —
+    прямой вызов Qt оттуда роняет приложение. Гоним их в GUI-поток через
+    queued-сигналы."""
 
     buttonPressed = Signal(int)
+    volumeRequested = Signal(float)
 
 
 class MainWindow(QMainWindow):
@@ -542,7 +553,7 @@ class MainWindow(QMainWindow):
         vol = int(self.settings.get("volume"))
         self._muted = False
         self.player_panel.vol_slider.setValue(vol)
-        self.audio.setVolume(vol / 100.0)
+        self._apply_volume()
         self.player_panel.vol_val.setText(str(vol))
         self.player_panel.set_muted(False)
 
@@ -597,31 +608,50 @@ class MainWindow(QMainWindow):
             sc.activated.connect(slot)
             self._shortcuts.append(sc)
 
-        # SMTC: регистрация в системных медиа-контролах, чтобы плеер
-        # отображался в оверлее громкости и получал медиа-клавиши,
-        # когда окно свёрнуто или в фокусе другое приложение.
+        # Системные медиа-контролы: Windows — SMTC, Linux — MPRIS.
+        # Ошибка интеграции не фатальна: плеер работает и без них.
         self._smtc = None
         self._smtc_bridge = None
-        if SMTC is not None:
-            try:
+        try:
+            if SMTC is not None:
                 self._smtc = SMTC(int(self.winId()))
-                self._smtc.enable()
+            elif MPRIS is not None:
+                self._smtc = MPRIS()
+            if self._smtc is not None:
+                enabled = self._smtc.enable()
+                if enabled is False:      # MPRIS: имя на шине уже занято
+                    try:
+                        self._smtc.close()
+                    except Exception:
+                        pass
+                    self._smtc = None
+            if self._smtc is not None:
                 self._smtc_bridge = SmtcBridge()
-                # события приходят из системного потока — только queued
+                # события приходят из системного/D-Bus-потока — только queued
                 self._smtc_bridge.buttonPressed.connect(
                     self._on_smtc_button, Qt.ConnectionType.QueuedConnection
                 )
+                self._smtc_bridge.volumeRequested.connect(
+                    self._on_external_volume, Qt.ConnectionType.QueuedConnection
+                )
                 self._smtc.set_button_callback(self._smtc_bridge.buttonPressed.emit)
-            except Exception:
-                self._smtc = None
-                self._smtc_bridge = None
+                if hasattr(self._smtc, "set_volume_callback"):
+                    self._smtc.set_volume_callback(
+                        self._smtc_bridge.volumeRequested.emit
+                    )
+        except Exception:
+            self._smtc = None
+            self._smtc_bridge = None
+
+        # Громкость выставлялась до появления MPRIS — синхронизируем виджет.
+        self._apply_volume()
 
         # Глобальные медиа-клавиши — работают, когда окно не в фокусе
         # или плеер свёрнут (Space/стрелки остаются локальными, чтобы
         # не ломать набор текста в других программах).
         # QueuedConnection обязателен: сигнал приходит из потока хуков.
-        # Если SMTC поднялся — pynput-хук не нужен: клавиша отработает
-        # дважды (SMTC + хук).
+        # Если системная интеграция поднялась (SMTC/MPRIS) — pynput-хук не нужен:
+        # клавиша отработает дважды (система + хук).
         if self._smtc is None:
             self.media_keys = GlobalMediaKeys(self)
             qc = Qt.ConnectionType.QueuedConnection
@@ -1378,6 +1408,19 @@ class MainWindow(QMainWindow):
     def _apply_volume(self):
         v = 0 if self._muted else int(self.player_panel.vol_slider.value())
         self.audio.setVolume(v / 100.0)
+        # Linux/MPRIS: отдаём громкость в системный виджет плеера
+        smtc = getattr(self, "_smtc", None)
+        if smtc is not None and hasattr(smtc, "set_volume"):
+            try:
+                smtc.set_volume(v / 100.0)
+            except Exception:
+                pass
+
+    def _on_external_volume(self, value):
+        """Громкость поменяли из системного виджета (MPRIS/playerctl)."""
+        self.player_panel.vol_slider.setValue(
+            max(0, min(100, round(value * 100)))
+        )
 
     # ================= Сигналы плеера =================
     def _display_duration(self):
@@ -1410,10 +1453,18 @@ class MainWindow(QMainWindow):
         elif btn == 1:    # Pause
             if st == QMediaPlayer.PlaybackState.PlayingState:
                 self._toggle_play()
+        elif btn == 2:    # PlayPause (MPRIS — toggle)
+            self._toggle_play()
+        elif btn == 3:    # Stop (MPRIS)
+            self.player.stop()
         elif btn == 6:    # Next
             self._next()
         elif btn == 7:    # Previous
             self._prev()
+        elif btn == 8:    # Raise (MPRIS): показать окно
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
 
     def _smtc_set_meta(self, title, artist):
         """Метаданные трека в системные медиа-контролы."""
@@ -1563,6 +1614,9 @@ def run():
     app = QApplication(sys.argv)
     app.setApplicationName("Pixel Player")
     app.setOrganizationName("PixelPlayer")
+    # Wayland/X11: связываем окно с .desktop-файлом — от этого зависят
+    # иконка в доке и сопоставление с MPRIS-сервисом.
+    app.setDesktopFileName("pixelplayer")
     app.setWindowIcon(QIcon(pixel_icon(64)))
     apply_theme(app)
     win = MainWindow(store)

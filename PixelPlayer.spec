@@ -1,5 +1,12 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import sys
+
+# На Linux PyInstaller не использует .ico; имя бинарника делаем
+# в нижнем регистре, чтобы совпадало с .desktop/Exec и WM_CLASS.
+IS_WIN = sys.platform == "win32"
+APP_NAME = "PixelPlayer" if IS_WIN else "pixelplayer"
+APP_ICON = ["assets/pixel_player.ico"] if IS_WIN else None
 
 a = Analysis(
     ['main.py'],
@@ -22,7 +29,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='PixelPlayer',
+    name=APP_NAME,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -35,5 +42,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['assets/pixel_player.ico'],
+    icon=APP_ICON,
 )
