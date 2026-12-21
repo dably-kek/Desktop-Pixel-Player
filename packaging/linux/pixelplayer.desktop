@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Pixel Player
+GenericName=Music Player
+Comment=Offline desktop music player with SoundCloud search
+Exec=pixelplayer %U
+Icon=pixelplayer
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;player;audio;soundcloud;
+StartupNotify=true
+StartupWMClass=pixelplayer

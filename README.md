@@ -1,7 +1,8 @@
 # Pixel Player
 
-A desktop music player for Windows, written in Python with PySide6 and
-distributed as a single `.exe` (no Python installation needed for end users).
+A desktop music player for Windows and Linux, written in Python with PySide6
+and distributed as a single executable (no Python installation needed for end
+users).
 
 ## Features
 
@@ -11,8 +12,9 @@ distributed as a single `.exe` (no Python installation needed for end users).
   local cache, load cover art.
 - **Playback** — play/pause, next/previous, shuffle, repeat, seek with an
   animated wave progress bar.
-- **System integration (Windows)** — media keys and SMTC: control the player
-  while it is minimized, see metadata in the system volume overlay.
+- **System integration** — media keys and metadata in the system UI.
+  Windows: SMTC (volume overlay). Linux: MPRIS2 (GNOME/KDE "now playing"
+  widget, `playerctl`, desktop media keys).
 - **Settings** — accent color, automatic next track, remembering volume,
   playlist cover size.
 - **Single-file build** — PyInstaller spec included.
@@ -24,7 +26,11 @@ distributed as a single `.exe` (no Python installation needed for end users).
 Download the latest `PixelPlayer.exe` from the repository's **Releases**
 section and run it. Windows 10/11 is required.
 
+On Linux, run from source or build a native binary — see below.
+
 ### Run from source
+
+Windows:
 
 ```powershell
 python -m venv venv
@@ -32,9 +38,31 @@ venv\Scripts\pip install -r requirements.txt
 venv\Scripts\python.exe main.py
 ```
 
+Linux:
+
+```bash
+python3 -m venv venv
+venv/bin/pip install -r requirements.txt
+venv/bin/python main.py
+```
+
 Python 3.12+ is recommended.
 
+Qt Multimedia on Linux decodes audio through GStreamer. If tracks do not
+play, install the codec plugins:
+
+```bash
+# Arch
+sudo pacman -S gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav
+
+# Debian / Ubuntu
+sudo apt install gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+    gstreamer1.0-plugins-ugly gstreamer1.0-libav
+```
+
 ### Build the executable
+
+Windows:
 
 ```powershell
 venv\Scripts\pip install -r requirements-dev.txt
@@ -43,10 +71,41 @@ venv\Scripts\python.exe -m PyInstaller PixelPlayer.spec --noconfirm
 
 The exe appears in `dist\PixelPlayer.exe`.
 
+Linux:
+
+```bash
+packaging/linux/build.sh      # build into dist/linux
+packaging/linux/install.sh    # install into ~/.local
+```
+
+Or manually: `venv/bin/python -m PyInstaller PixelPlayer.spec --noconfirm`
+produces `dist/pixelplayer`. The install script copies the binary, icon and
+`.desktop` entry into `~/.local` (override with `PREFIX=/usr/local`).
+
 ## Where data is stored
 
 Settings, the library index, and cover/audio caches live in
-`%USERPROFILE%\.music_player`, outside the repository.
+`~/.music_player` (`%USERPROFILE%\.music_player` on Windows), outside the
+repository.
+
+## Linux notes
+
+The player exposes an MPRIS2 service (`org.mpris.MediaPlayer2.pixelplayer`)
+over the session D-Bus. Desktop media keys, the GNOME/KDE "now playing"
+widget and `playerctl` all work through it — on Wayland as well as X11.
+A second instance does not steal the name from the running one.
+
+```bash
+playerctl -l                         # список плееров
+playerctl --player=pixelplayer status
+playerctl --player=pixelplayer metadata
+```
+
+Integration tests for the MPRIS service:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
 
 ## SoundCloud note
 
