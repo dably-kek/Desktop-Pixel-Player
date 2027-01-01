@@ -8,7 +8,7 @@ import time
 
 from PySide6.QtCore import (
     Qt, QSize, QUrl, QPropertyAnimation, QEasingCurve, QPoint, QRectF,
-    QTimer, QObject, Signal,
+    QTimer, QObject, Signal, QVariantAnimation,
 )
 from PySide6.QtGui import (
     QIcon, QKeySequence, QShortcut, QPixmap, QPainter, QPainterPath,
@@ -26,6 +26,7 @@ from utils import (
     load_cover, material_icon, fmt_time, placeholder,
     icon_shuffle, icon_menu, icon_trash, icon_gear, icon_speaker,
     icon_speaker_muted, pixel_icon, icon_plus,
+    register_ui_fonts, ui_font_family,
 )
 from library import Library, read_tags, extract_embedded_cover, save_temp_image
 from track_dialog import TrackDialog
@@ -48,12 +49,14 @@ from hotkeys import GlobalMediaKeys
 from wave_progress import WaveProgress
 from drawer import SettingsDrawer
 from settings import SettingsStore, DEFAULTS
-from theme import COLORS, ACCENTS, set_accent
+from theme import COLORS, ACCENTS, set_accent, build_qss, refresh_app, apply_scheme_tokens, on_color_for
 from sc_client import SoundCloud
+from m3_color import tokens_from_image
+import threading
 
 # --- Список треков: размер обложки и высота строки ---
 TRACK_COVER_SIZE = 72       # было 48 — иконки почти не были видны
-TRACK_COVER_RADIUS = 10
+TRACK_COVER_RADIUS = 999    # круглая обложка (M3 expressive, pill-row + circle cover)
 TRACK_ROW_HEIGHT = 96       # было 66 — под 72px обложку
 TRACK_ITEM_FONT_PT = 11     # текст строки чуть крупнее глобальных 10pt
 TRACK_COVER_MIN = 48
@@ -119,7 +122,7 @@ class TopBar(QFrame):
         self.menu_btn = QPushButton()
         self.menu_btn.setObjectName("IconButton")
         self.menu_btn.setFixedSize(42, 42)
-        self.menu_btn.setIcon(icon_menu("#E7E8EC", 24))
+        self.menu_btn.setIcon(icon_menu(COLORS["text"], 24))
         self.menu_btn.setIconSize(QSize(24, 24))
         self.menu_btn.setToolTip("Скрыть / показать список треков")
         hbox.addWidget(self.menu_btn)
@@ -271,7 +274,13 @@ class PlayerPanel(QFrame):
         self.play_btn.setFixedSize(72, 72)
         self.play_btn.setIconSize(QSize(34, 34))
         self.play_btn.setToolTip("Играть")
+        self._play_morph_radius = 28
+        self._play_morph_anim = QVariantAnimation(self)
+        self._play_morph_anim.setDuration(220)
+        self._play_morph_anim.setEasingCurve(QEasingCurve.Type.OutBack)
+        self._play_morph_anim.valueChanged.connect(self._apply_play_morph)
         self._set_play_icon(False)
+        self._apply_play_morph(28)
 
         self.next_btn = self._ctrl_btn("skip_next")
         self.next_btn.setToolTip("Следующий трек")
@@ -327,13 +336,47 @@ class PlayerPanel(QFrame):
         b.setIconSize(QSize(28, 28))
         return b
 
+    def _apply_play_morph(self, radius):
+        # Shape morphing (M3 expressive): play = круглее, pause = более «квадратная» пилюля.
+        try:
+            r = int(radius)
+        except Exception:
+            r = 28
+        r = max(16, min(36, r))
+        self._play_morph_radius = r
+        c = COLORS
+        self.play_btn.setStyleSheet(
+            f"#FabPlay {{ background: {c['primary_container']}; border: none; "
+            f"border-radius: {r}px; padding: 0; }}"
+            f"#FabPlay:hover {{ background: {c['primary_container']}; border: none; "
+            f"border-radius: {r}px; }}"
+            f"#FabPlay:pressed {{ background: {c['primary_container']}; border: none; "
+            f"border-radius: {max(14, r-2)}px; }}"
+        )
+
+    def _animate_play_morph(self, playing):
+        # Пружинная анимация формы (не linear).
+        start = int(getattr(self, "_play_morph_radius", 28))
+        end = 20 if playing else 28
+        anim = getattr(self, "_play_morph_anim", None)
+        if anim is None:
+            self._apply_play_morph(end)
+            return
+        anim.stop()
+        anim.setStartValue(start)
+        anim.setEndValue(end)
+        anim.start()
+
     def _set_play_icon(self, playing):
         name = "pause" if playing else "play_arrow"
-        self.play_btn.setIcon(material_icon(name, COLORS["primary"], 36, filled=True))
+        # Акцентный контейнер -> иконка контрастного цвета.
+        icon_color = COLORS.get("on_primary_container", COLORS["primary"])
+        self.play_btn.setIcon(material_icon(name, icon_color, 36, filled=True))
         self.play_btn.setToolTip("Пауза" if playing else "Играть")
 
     def set_playing(self, playing):
         self._set_play_icon(playing)
+        self._animate_play_morph(bool(playing))
         self.progress.set_playing(playing)
         # обложка НЕ меняет размер при play/pause — только волна прогресса
 
@@ -373,6 +416,7 @@ class PlayerPanel(QFrame):
     def recolor(self, playing=False):
         """Перекрасить динамические иконки после смены акцента."""
         self._set_play_icon(playing)
+        self._apply_play_morph(getattr(self, "_play_morph_radius", 28))
         self.set_shuffle(self._shuffle_on)
         self.set_repeat(self._repeat_on)
         self.progress.update()
@@ -473,6 +517,11 @@ class SmtcBridge(QObject):
     volumeRequested = Signal(float)
 
 
+class MatugenBridge(QObject):
+    """Результат фоновой генерации M3-токенов (matugen)."""
+    tokensReady = Signal(object, int)  # tokens dict|None, request id
+
+
 class MainWindow(QMainWindow):
     def __init__(self, store=None):
         super().__init__()
@@ -540,6 +589,12 @@ class MainWindow(QMainWindow):
         self._size_timer.setSingleShot(True)
         self._size_timer.setInterval(120)
         self._size_timer.timeout.connect(self._apply_cover_size)
+
+        # --- Динамические M3-токены из обложки (matugen, опционально) ---
+        self._matugen_bridge = MatugenBridge()
+        self._matugen_bridge.tokensReady.connect(self._on_matugen_tokens)
+        self._matugen_req = 0
+        self._matugen_last_source = None
 
         # SoundCloud: поиск и скачивание идут в фоне, сигналы приходят
         # в GUI-поток. Токены (self._sc_dl / self._sc_save) отсекают
@@ -986,6 +1041,7 @@ class MainWindow(QMainWindow):
         self.player_panel.set_track(
             track["title"], track.get("artist") or "SoundCloud", art
         )
+        self._request_matugen_for_cover(art)
         self._smtc_set_meta(track["title"], track.get("artist") or "SoundCloud")
         self.player_panel.set_progress(0, self._sc_meta_dur)
         if row < self.side_panel.listw.count():
@@ -1054,6 +1110,7 @@ class MainWindow(QMainWindow):
         if self._sc_active and self._sc_current \
                 and str(self._sc_current.get("id")) == str(tid):
             self.player_panel.cover_lbl.set_source(load_cover(path, 400))
+            self._request_matugen_for_cover(path)
 
     def _save_sc_track(self, row):
         """«Сохранить в библиотеку»: качаем (если надо) → диалог → add_track."""
@@ -1422,6 +1479,7 @@ class MainWindow(QMainWindow):
         if row == self.current:
             nt = self.library.tracks[row]
             self.player_panel.set_track(nt["title"], nt["artist"], nt.get("cover"))
+            self._request_matugen_for_cover(nt.get("cover"))
 
     def _delete_track(self, row):
         if not (0 <= row < len(self.library.tracks)):
@@ -1476,6 +1534,7 @@ class MainWindow(QMainWindow):
                 self.player.setSource(QUrl())
             self.current = -1
             self.player_panel.set_track("Ничего не играет", "—", None)
+            self._matugen_last_source = None
             self.player_panel.set_progress(0, 0)
         elif self.current > row:
             self.current -= 1
@@ -1526,6 +1585,7 @@ class MainWindow(QMainWindow):
         self.player.setSource(QUrl.fromLocalFile(t["file"]))
         self.player.play()
         self.player_panel.set_track(t["title"], t["artist"], t.get("cover"))
+        self._request_matugen_for_cover(t.get("cover"))
         self._smtc_set_meta(t["title"], t["artist"])
         lw = self.side_panel.listw
         if 0 <= idx < lw.count() and not lw.isRowHidden(idx):
@@ -1856,6 +1916,66 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, "Ошибка воспроизведения",
                             f"Не удалось проиграть файл:\n{msg}")
 
+    # ================= Динамический M3 (matugen) =================
+    def _request_matugen_for_cover(self, cover_path):
+        """Фоново получить M3-токены из обложки (matugen) с кэшем по хешу."""
+        if not cover_path or not isinstance(cover_path, str) or not os.path.exists(cover_path):
+            return
+        if cover_path == self._matugen_last_source:
+            return
+        self._matugen_last_source = cover_path
+        self._matugen_req += 1
+        req = self._matugen_req
+
+        def worker():
+            try:
+                tokens = tokens_from_image(cover_path)
+            except Exception:
+                tokens = None
+            try:
+                self._matugen_bridge.tokensReady.emit(tokens, req)
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_matugen_tokens(self, tokens, req):
+        """Применить токены matugen (если это актуальный запрос)."""
+        if req != self._matugen_req:
+            return
+        if not isinstance(tokens, dict):
+            return
+        # Не перебиваем явный пользовательский выбор цвета.
+        accent_hex = str(self.settings.get("accent_hex") or "")
+        accent_idx = int(self.settings.get("accent") or 0)
+        if accent_hex or accent_idx != 0:
+            return
+        try:
+            apply_scheme_tokens(tokens)
+            # Пересчитать производные от primary, сохранив динамические поверхности.
+            primary = tokens.get("primary", COLORS.get("primary"))
+            on_primary = tokens.get("on_primary") or on_color_for(primary)
+            # Сначала применяем поверхности из matugen, затем аккуратно обновляем accent-производные.
+            base = dict(COLORS)
+            set_accent(primary, on_primary)
+            # Вернём surface-роли из matugen, если они были.
+            for k in ("bg", "surface", "surface_container_lowest", "surface_container_low",
+                      "surface_container", "surface_container_high", "surface_container_highest",
+                      "surface_variant", "outline", "outline_variant", "text", "text_secondary"):
+                if k in tokens:
+                    COLORS[k] = tokens[k]
+            refresh_app(QApplication.instance())
+            playing = self.player is not None and \
+                self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+            self.player_panel.recolor(playing)
+            self.side_panel.add_btn.setIcon(icon_plus(COLORS["on_primary"], 18))
+            self.side_panel.settings_btn.setIcon(icon_gear(COLORS["text"], 20))
+            self.top_bar.menu_btn.setIcon(icon_menu(COLORS["text"], 24))
+            self.side_panel.listw.update()
+        except Exception:
+            # Любая ошибка динамики не должна ломать UI.
+            pass
+
     # ================= Настройки =================
     def _open_settings(self):
         if self._drawer is None:
@@ -1920,9 +2040,10 @@ class MainWindow(QMainWindow):
         playing = self.player is not None and \
             self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
         self.player_panel.recolor(playing)
-        # кнопки боковой панели
+        # кнопки боковой панели / верхней панели
         self.side_panel.add_btn.setIcon(icon_plus(COLORS["on_primary"], 18))
         self.side_panel.settings_btn.setIcon(icon_gear(COLORS["text"], 20))
+        self.top_bar.menu_btn.setIcon(icon_menu(COLORS["text"], 24))
         self.side_panel.listw.update()
 
     def closeEvent(self, event):
@@ -1970,6 +2091,18 @@ def run():
     # иконка в доке и сопоставление с MPRIS-сервисом.
     app.setDesktopFileName("pixelplayer")
     app.setWindowIcon(QIcon(pixel_icon(64)))
+
+    # Регистрация шрифтов (Google Sans Flex + Material Symbols) с fallback.
+    try:
+        register_ui_fonts()
+    except Exception:
+        pass
+    fam = ui_font_family()
+    if fam:
+        app.setFont(QFont(fam, 10))
+    else:
+        app.setFont(QFont("Segoe UI", 10))
+
     apply_theme(app)
     win = MainWindow(store)
     win.show()

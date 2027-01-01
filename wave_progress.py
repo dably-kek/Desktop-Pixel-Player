@@ -8,13 +8,13 @@ from theme import COLORS
 
 
 class WaveProgress(QWidget):
-    """Прогресс воспроизведения в виде волны (по референсу).
+    """Прогресс воспроизведения в виде волны (M3 expressive).
 
-    - Пройденная часть (слева от курсора) — ВОЛНИСТАЯ и ДВИЖЕТСЯ при игре.
-    - Непройденная часть (справа) — ВСЕГДА плоская прямая линия.
-    - На паузе волна замирает (фаза не двигается).
-    - Загрузка (SoundCloud) — волна движется по ВСЕЙ длине.
-    - Курсор — вертикальная ПАЛОЧКА вместо кружка.
+    - При воспроизведении/загрузке пройденная часть — волнистая и «живая».
+    - На паузе волна плавно выпрямляется в прямую линию.
+    - Непройденная часть (справа) — всегда плоская прямая.
+    - Загрузка (SoundCloud) — волна движется по всей длине.
+    - Курсор — вертикальная палочка.
     - Клик/перетаскивание — перемотка.
     """
 
@@ -48,13 +48,13 @@ class WaveProgress(QWidget):
 
     def set_playing(self, playing: bool):
         self._playing = bool(playing)
-        if playing:
-            self._ensure_timer()
+        # И при старте, и при паузе нужен тик: на паузе волна плавно выпрямляется.
+        self._ensure_timer()
 
     def set_loading(self, loading: bool):
         self._loading = bool(loading)
-        if loading:
-            self._ensure_timer()
+        # На выключении загрузки тоже анимируем возврат к прямой.
+        self._ensure_timer()
 
     def set_radius(self, radius: int):
         self._radius = max(0, int(radius))
@@ -62,10 +62,10 @@ class WaveProgress(QWidget):
 
     # ------------------------------------------------------------- ticker ---
     def _target_amp(self):
-        # Пройденная часть волнистая всегда (и при игре, и на паузе) —
-        # при игре она просто двигается, на паузе замирает.
-        # Полный размах (2 * amp) = 18 px — как у ползунка QSlider.
-        return 9.0
+        # M3 expressive: волна активна при воспроизведении/загрузке,
+        # на паузе плавно выпрямляется в прямую линию.
+        # Полный размах (2 * amp) = 18 px.
+        return 9.0 if (self._playing or self._loading) else 0.0
 
     def _tick(self):
         target = self._target_amp()
@@ -73,14 +73,18 @@ class WaveProgress(QWidget):
         if abs(diff) < 0.05:
             self._amp = target
         else:
-            self._amp += diff * 0.14
+            # Плавное выпрямление/появление волны (без рывков).
+            self._amp += diff * 0.16
 
         moving = self._playing or self._loading
         if moving:
-            self._phase += 0.07
+            # Фаза движется только когда волна "живая".
+            self._phase += 0.11
 
-        # Таймер крутится, пока играет/грузится или амплитуда ещё не доехала.
-        if not moving and abs(target - self._amp) < 0.05:
+        # Таймер крутится, пока играет/грузится или амплитуда ещё не доехала
+        # до прямой линии (плавное выпрямление на паузе).
+        if (not moving) and abs(target - self._amp) < 0.05:
+            self._amp = target
             self._timer.stop()
             self.update()
             return

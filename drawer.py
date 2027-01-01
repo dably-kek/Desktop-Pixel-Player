@@ -1,4 +1,4 @@
-from PySide6.QtCore import Qt, QTimer, QEvent, QPoint, QSize
+from PySide6.QtCore import Qt, QTimer, QEvent, QPoint, QSize, QEasingCurve
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QDialog, QWidget, QFrame, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -238,8 +238,18 @@ class SettingsDrawer(QDialog):
         self._dir = -1
         self._timer.start()
 
+    def _ease(self, t):
+        # M3-style expressive easing (no linear motion).
+        t = max(0.0, min(1.0, t))
+        if self._dir >= 0:
+            # ease-out (быстро появляется, мягко садится)
+            return 1 - pow(1 - t, 3)
+        # ease-in (мягко уходит)
+        return t * t * t
+
     def _tick(self):
-        self._slide += self._dir * 0.12
+        # Линейный шаг по времени, нелинейная кривая — на позицию.
+        self._slide += self._dir * 0.08
         if self._slide >= 1.0:
             self._slide = 1.0
             self._dir = 0
@@ -262,10 +272,11 @@ class SettingsDrawer(QDialog):
         w, h = self.width(), self.height()
         if w <= 0 or h <= 0:
             return
+        t = self._ease(self._slide)
         self._scrim.setGeometry(0, 0, w, h)
-        alpha = int(150 * self._slide)
-        self._scrim.setStyleSheet(f"#Scrim {{ background: rgba(8, 9, 12, {alpha}); }}")
-        x = w - int(PANEL_W * self._slide)
+        alpha = int(150 * t)
+        self._scrim.setStyleSheet(f"#Scrim {{ background: rgba(10, 10, 12, {alpha}); }}")
+        x = w - int(PANEL_W * t)
         self._panel.setGeometry(x, 0, PANEL_W, h)
 
     # ---------------- События ----------------

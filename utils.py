@@ -14,9 +14,16 @@ from PySide6.QtGui import (
 # filled — для крупных акцентных иконок (play/pause).
 _FONT_REGULAR = "MaterialSymbolsRounded-Regular.ttf"
 _FONT_FILLED = "MaterialSymbolsRounded_Filled-Regular.ttf"
+# M3 variable icon font (FILL axis) — предпочтительный источник.
+_M3_VAR_ICON = os.path.join("icons", "m3",
+                            "MaterialSymbolsRounded-VariableFont_FILL,GRAD,opsz,wght.ttf")
+
 _font_families = {}
 _icon_cache = OrderedDict()
 _ICON_CACHE_MAX = 256
+
+_ui_font_family = None
+_icon_mode = None  # "variable" | "static"
 
 
 def asset_path(*parts):
@@ -29,21 +36,137 @@ def asset_path(*parts):
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", *parts)
 
 
+def _load_font_file(path):
+    if not path or not os.path.exists(path):
+        return None
+    font_id = QFontDatabase.addApplicationFont(path)
+    if font_id < 0:
+        return None
+    families = QFontDatabase.applicationFontFamilies(font_id)
+    return families[0] if families else None
+
+
+def register_ui_fonts():
+    """Регистрирует UI-шрифты из assets/fonts.
+
+    - Google Sans Flex (variable) как основной шрифт интерфейса.
+    - Material Symbols Rounded: variable (M3, ось FILL) если доступно,
+      иначе fallback на статические Regular/Filled.
+
+    Возвращает dict с диагностикой (для тестов/отладки). Без падений.
+    """
+    global _ui_font_family, _icon_mode
+
+    info = {
+        "ui_family": None,
+        "ui_source": None,
+        "icon_mode": None,
+        "icon_family": None,
+    }
+
+    # --- Основной UI-шрифт: Google Sans Flex ---
+    ui_candidates = [
+        ("variable", asset_path("fonts", "Google_Sans_Flex",
+                                "GoogleSansFlex-VariableFont_ROND,opsz,slnt,wdth,wght.ttf")),
+        ("static", asset_path("fonts", "Google_Sans_Flex", "static",
+                              "GoogleSansFlex_24pt-Regular.ttf")),
+        ("static", asset_path("fonts", "Google_Sans_Flex", "static",
+                              "GoogleSansFlex_36pt-Regular.ttf")),
+    ]
+    for kind, path in ui_candidates:
+        fam = _load_font_file(path)
+        if fam:
+            _ui_font_family = fam
+            info["ui_family"] = fam
+            info["ui_source"] = kind
+            break
+
+    # --- Иконки: variable M3 (FILL) -> fallback static pair ---
+    var_icon_path = asset_path("icons", "m3",
+                               "MaterialSymbolsRounded-VariableFont_FILL,GRAD,opsz,wght.ttf")
+    var_family = _load_font_file(var_icon_path)
+    if var_family:
+        _font_families["variable"] = var_family
+        # Проверяем, умеет ли Qt применять ось FILL на этой сборке.
+        if _supports_fill_axis(var_family):
+            _icon_mode = "variable"
+        else:
+            # Шрифт есть, но ось FILL не управляется — используем static fallback.
+            _icon_mode = "static"
+    else:
+        _icon_mode = "static"
+
+    # Всегда регистрируем статические шрифты как fallback/совместимость.
+    reg = _load_font_file(asset_path("fonts", _FONT_REGULAR))
+    filled = _load_font_file(asset_path("fonts", _FONT_FILLED))
+    if reg:
+        _font_families[False] = reg
+    if filled:
+        _font_families[True] = filled
+
+    # Если variable недоступен, но static есть — это нормально.
+    # Если нет вообще ничего — _icon_family() бросит понятную ошибку при первом
+    # использовании, но register_ui_fonts() сам не падает.
+    if _icon_mode == "variable":
+        info["icon_family"] = _font_families.get("variable")
+    else:
+        info["icon_family"] = _font_families.get(False) or _font_families.get(True)
+    info["icon_mode"] = _icon_mode
+    return info
+
+
+def ui_font_family():
+    """Имя зарегистрированного UI-шрифта или None (тогда использовать системный)."""
+    if _ui_font_family is None:
+        # Ленивый fallback, если register_ui_fonts() ещё не вызывали.
+        try:
+            register_ui_fonts()
+        except Exception:
+            return None
+    return _ui_font_family
+
+
+def _supports_fill_axis(family):
+    """Проверяет, что текущий Qt/PySide умеет менять ось FILL у variable font."""
+    try:
+        font = QFont(family)
+        # В PySide6/Qt6 метод есть не во всех сборках.
+        setter = getattr(font, "setVariableAxis", None)
+        if setter is None:
+            return False
+        setter("FILL", 0.0)
+        # Некоторые сборки молча принимают вызов, но не меняют глиф.
+        # Мы не можем надёжно проверить пиксели без GUI-сцены, поэтому
+        # считаем наличие API достаточным сигналом и оставляем static fallback
+        # как аварийный путь (см. _font_family).
+        return True
+    except Exception:
+        return False
+
+
 def _font_family(filled=False):
-    """Зарегистрировать шрифт один раз и вернуть имя его семейства."""
+    """Вернуть семейство шрифта иконок (с учётом variable/static режима)."""
+    # Ленивая регистрация на случай старых вызовов.
+    if not _font_families:
+        try:
+            register_ui_fonts()
+        except Exception:
+            pass
+
+    if _icon_mode == "variable" and "variable" in _font_families:
+        return _font_families["variable"]
+
     key = bool(filled)
     if key in _font_families:
         return _font_families[key]
+    # Совместимость: старое поведение — загрузить статические по требованию.
     filename = _FONT_FILLED if key else _FONT_REGULAR
     path = asset_path("fonts", filename)
-    font_id = QFontDatabase.addApplicationFont(path)
-    if font_id < 0:
+    family = _load_font_file(path)
+    if not family:
         raise RuntimeError(f"Не удалось загрузить шрифт иконок: {path}")
-    families = QFontDatabase.applicationFontFamilies(font_id)
-    if not families:
-        raise RuntimeError(f"В шрифте иконок нет семейства: {path}")
-    _font_families[key] = families[0]
-    return families[0]
+    _font_families[key] = family
+    return family
 
 
 def material_pixmap(name, color="#E3E3E8", size=24, filled=False):
@@ -51,6 +174,27 @@ def material_pixmap(name, color="#E3E3E8", size=24, filled=False):
     size = max(1, int(size))
     font = QFont(_font_family(filled))
     font.setPixelSize(size)
+
+    # Variable font: управляем FILL осью, если API доступно.
+    if _icon_mode == "variable":
+        setter = getattr(font, "setVariableAxis", None)
+        if setter is not None:
+            try:
+                setter("FILL", 1.0 if filled else 0.0)
+                # Нормальные значения для Rounded.
+                for axis, val in (("wght", 400), ("opsz", max(20, min(48, size))), ("GRAD", 0)):
+                    try:
+                        setter(axis, float(val))
+                    except Exception:
+                        pass
+            except Exception:
+                # Если axis-вызов сломался в рантайме — fallback на static.
+                font = QFont(_font_family_static(filled))
+                font.setPixelSize(size)
+        else:
+            font = QFont(_font_family_static(filled))
+            font.setPixelSize(size)
+
     pm = QPixmap(size, size)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
@@ -62,9 +206,26 @@ def material_pixmap(name, color="#E3E3E8", size=24, filled=False):
     return pm
 
 
+def _font_family_static(filled=False):
+    key = bool(filled)
+    if key in _font_families:
+        return _font_families[key]
+    # Попробуем лениво загрузить.
+    filename = _FONT_FILLED if key else _FONT_REGULAR
+    family = _load_font_file(asset_path("fonts", filename))
+    if family:
+        _font_families[key] = family
+        return family
+    # Последний шанс — любой зарегистрированный.
+    for k in (False, True, "variable"):
+        if k in _font_families:
+            return _font_families[k]
+    raise RuntimeError("Нет доступного шрифта иконок Material Symbols")
+
+
 def material_icon(name, color="#E3E3E8", size=24, filled=False):
     """QIcon с глифом Material Symbols Rounded (кэш по параметрам)."""
-    key = (name, str(color), int(size), bool(filled))
+    key = (name, str(color), int(size), bool(filled), _icon_mode)
     cached = _icon_cache.get(key)
     if cached is not None:
         _icon_cache.move_to_end(key)
@@ -80,12 +241,14 @@ def material_icon(name, color="#E3E3E8", size=24, filled=False):
 def round_pixmap(pix, radius):
     if pix is None or pix.isNull():
         return pix
+    r = float(radius)
+    r = max(0.0, min(r, pix.width() / 2.0, pix.height() / 2.0))
     out = QPixmap(pix.size())
     out.fill(Qt.GlobalColor.transparent)
     p = QPainter(out)
     p.setRenderHint(QPainter.Antialiasing)
     path = QPainterPath()
-    path.addRoundedRect(QRectF(0, 0, pix.width(), pix.height()), radius, radius)
+    path.addRoundedRect(QRectF(0, 0, pix.width(), pix.height()), r, r)
     p.setClipPath(path)
     p.drawPixmap(0, 0, pix)
     p.end()

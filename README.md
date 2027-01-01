@@ -4,25 +4,38 @@ A desktop music player for Windows and Linux, written in Python with PySide6
 and distributed as a single executable (no Python installation needed for end
 users).
 
-**Current version:** `1.3.5` (see `VERSION`).
+**Current version:** `1.4.0` (see `VERSION`).
 
 ## Features
 
-- **Material Symbols Rounded UI icons** — all interface icons (playback,
-  volume, library, settings, checkboxes, placeholders) are rendered from the
-  bundled Material Symbols Rounded font, with a filled variant for play/pause.
-
+- **Material 3 Expressive UI (PySide6)** — redesigned player interface using
+  M3 surface-container layers (no decorative card borders), large rounded
+  containers, grouped track list rows (pill selection + round cover), and
+  spring/eased motion for key interactions (play/pause shape morph, drawer).
+- **M3 typography & icons** — Google Sans Flex is bundled and used as the UI
+  font (with safe fallback). Icons use Material Symbols Rounded; the app can
+  use the bundled variable M3 icon font (`FILL/wght/opsz/GRAD`) when supported
+  by the current Qt/PySide build, with automatic fallback to the bundled static
+  Rounded fonts.
+- **Dynamic color (matugen) + fallback** — when the default accent is active,
+  the app can derive M3 tokens from the current track cover via `matugen`
+  (cached by source hash). If `matugen` is unavailable/fails (including
+  Windows/no binary), the built-in M3 fallback scheme is used with no startup
+  failure. Manual accent selection in settings overrides dynamic cover colors.
 - **Local library** — add audio files, read tags and embedded cover art,
   keep the library between launches.
 - **SoundCloud** — search tracks, play them via HLS or download them to a
   local cache, load cover art.
 - **Playback** — play/pause, next/previous, shuffle, repeat, seek with an
-  animated wave progress bar.
+  animated M3-style wavy progress bar that smoothly straightens on pause.
 - **System integration** — media keys and metadata in the system UI.
   Windows: SMTC (volume overlay). Linux: MPRIS2 (GNOME/KDE "now playing"
   widget, `playerctl`, desktop media keys).
 - **Settings** — accent color, automatic next track, remembering volume,
   playlist cover size.
+- **Optional Rust core** — SoundCloud can use the optional `pixel_core` Rust
+  extension when available; pure Python fallback remains fully supported
+  (`PIXEL_SC_BACKEND=python`).
 - **Single-file build** — PyInstaller spec included.
 
 ## Getting started
@@ -99,10 +112,24 @@ the launcher entry updates immediately on Linux/Hyprland setups.
 UI design rules live in `docs/design/M3_EXPRESSIVE_GUIDE.md` (read it before any UI changes).
 The guide references `docs/design/refs/` screenshots and the bundled asset paths:
 
-- `assets/fonts/` — Google Sans Flex (variable + static variants).
-- `assets/icons/m3/` — Material Symbols Rounded (variable font).
+- `assets/fonts/` — Google Sans Flex (variable + static variants) and bundled
+  Material Symbols Rounded static fonts (fallback/compatibility).
+- `assets/icons/m3/` — Material Symbols Rounded variable font (`FILL/GRAD/opsz/wght`).
 
-`PixelPlayer.spec` bundles these asset directories when present, so PyInstaller builds include the M3 fonts/icons. Linux packaging (`packaging/linux/build.sh` + `install.sh`) uses the built binary, which carries bundled assets.
+Runtime behavior:
+- Fonts are registered via `QFontDatabase.addApplicationFont(...)` at startup.
+  If Google Sans Flex is unavailable, the UI falls back to system fonts.
+- The icon renderer prefers the M3 variable icon font when the current
+  Qt/PySide build supports variable axes; otherwise it falls back to the
+  bundled static Rounded fonts.
+- Dynamic M3 tokens can be generated from the current cover via `matugen`
+  (`m3_color.py`) and are cached by source hash. Missing `matugen`, command
+  errors, or unsupported platforms do not break startup/UI — the built-in M3
+  scheme is used.
+
+`PixelPlayer.spec` bundles these asset directories when present, so PyInstaller
+builds include the M3 fonts/icons. Linux packaging (`packaging/linux/build.sh`
++ `install.sh`) uses the built binary, which carries bundled assets.
 
 ## Where data is stored
 
@@ -203,9 +230,12 @@ bundled Qt libraries in the executable.
 
 ## Credits
 
+- **Google Sans Flex** is bundled in `assets/fonts/Google_Sans_Flex/` (SIL Open
+  Font License 1.1, see `assets/fonts/Google_Sans_Flex/OFL.txt`).
 - Interface icons use **Material Symbols Rounded** (Apache License 2.0),
-  bundled as static Regular/Filled fonts in `assets/fonts/` (see
-  `assets/fonts/LICENSE.txt`). They are loaded via Qt's `QFontDatabase` and
+  bundled as static Regular/Filled fonts in `assets/fonts/` and as a variable
+  M3 font in `assets/icons/m3/` (see `assets/fonts/LICENSE.txt` and
+  `assets/icons/m3/LICENSE.txt`). They are loaded via Qt's `QFontDatabase` and
   included into the PyInstaller bundle by `PixelPlayer.spec`.
 - The application logo (`assets/pixel_player.png`, `assets/pixel_player.ico`)
   is generated by `gen_icon.py`.
