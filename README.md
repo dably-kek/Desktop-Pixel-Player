@@ -181,6 +181,13 @@ The SoundCloud client can offload its heavy part to a Rust extension
 HLS and Range-based downloads, cover art. It is optional — without the
 extension the pure Python implementation is used and behaviour is identical.
 
+As of `1.4.7`, the Rust code is split into a pure domain `core` (no PyO3),
+a thin PyO3 adapter (`ffi_py`, preserves the existing Python contract), and an
+isolated C ABI carcass (`ffi_c`, feature-gated) for future Kotlin/JNI/JNA
+integration. The C ABI draft defines explicit ownership (`*_string_free` /
+handle destroy), error codes, and panic-catching at the boundary
+(see `rust/README.md`).
+
 Build it (requires a Rust toolchain, e.g. [rustup](https://rustup.rs)):
 
 ```bash
@@ -197,8 +204,10 @@ PIXEL_SC_BACKEND=python python main.py
 
 If you build the executable while `pixel_core` is installed in the same
 environment, PyInstaller bundles it automatically. Tests: `cargo test` in
-`rust/`, and `python -m unittest discover -s tests -v` at the repository root
-(Rust integration tests are skipped when the extension is not built).
+`rust/` (default PyO3 adapter + core), `cargo test --no-default-features --features ffi_c`
+(core + C ABI contract checks), and `python -m unittest discover -s tests -v`
+at the repository root (Rust integration tests are skipped when the extension
+is not built).
 
 ## Release (maintainers)
 
