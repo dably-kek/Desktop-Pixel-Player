@@ -4,6 +4,8 @@ A desktop music player for Windows and Linux, written in Python with PySide6
 and distributed as a single executable (no Python installation needed for end
 users).
 
+**Current version:** `1.2.0` (see `VERSION`).
+
 ## Features
 
 - **Local library** — add audio files, read tags and embedded cover art,
@@ -80,7 +82,9 @@ packaging/linux/install.sh    # install into ~/.local
 
 Or manually: `venv/bin/python -m PyInstaller PixelPlayer.spec --noconfirm`
 produces `dist/pixelplayer`. The install script copies the binary, icon and
-`.desktop` entry into `~/.local` (override with `PREFIX=/usr/local`).
+`.desktop` entry into `~/.local` (override with `PREFIX=/usr/local`). It also
+refreshes desktop/icon caches and clears the wofi drun cache when present, so
+the launcher entry updates immediately on Linux/Hyprland setups.
 
 ## Where data is stored
 
