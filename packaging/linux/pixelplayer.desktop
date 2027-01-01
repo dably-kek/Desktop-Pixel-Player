@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Pixel Player
+Name=Pixel Player 1.4.1
 GenericName=Music Player
-Comment=Offline desktop music player with SoundCloud search
+Comment=Offline desktop music player with SoundCloud search (v1.4.1)
 Exec=pixelplayer %U
 Icon=pixelplayer
 Terminal=false
