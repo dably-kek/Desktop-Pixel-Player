@@ -1,0 +1,170 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Tag to release (e.g. v1.2.6). Leave empty to use VERSION from the checked-out commit.'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.artifact_name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact_name: linux-x86_64
+            archive_name: pixelplayer-linux-x86_64.tar.gz
+            python-version: '3.12'
+          - os: windows-latest
+            artifact_name: windows-x86_64
+            archive_name: PixelPlayer-windows-x86_64.zip
+            python-version: '3.12'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y patchelf
+
+      - name: Install Python dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+          python -m pip install maturin
+
+      - name: Build pixel_core (release)
+        id: build_rust
+        shell: bash
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python -m maturin build --release --manifest-path rust/Cargo.toml --out dist/rust-wheel
+          python -m pip install --no-index --find-links=dist/rust-wheel pixel-core
+
+      - name: Rust core status
+        shell: bash
+        run: |
+          if [ "${{ steps.build_rust.outcome }}" = "success" ]; then
+            echo "pixel_core built and installed; PyInstaller will bundle it."
+          else
+            echo "::warning::pixel_core build/install failed; packaging continues with Python SoundCloud fallback."
+          fi
+
+      - name: Build application (PyInstaller)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m PyInstaller PixelPlayer.spec --noconfirm --clean
+
+      - name: Package archive (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          STAGE="stage/pixelplayer-${VERSION}-linux-x86_64"
+          mkdir -p "$STAGE"
+          cp dist/pixelplayer "$STAGE/pixelplayer"
+          chmod +x "$STAGE/pixelplayer"
+          cp assets/pixel_player.png "$STAGE/pixelplayer.png"
+          cp packaging/linux/pixelplayer.desktop "$STAGE/pixelplayer.desktop"
+          cp README.md LICENSE VERSION "$STAGE/"
+          mkdir -p release
+          tar -C stage -czf "release/${{ matrix.archive_name }}" "$(basename "$STAGE")"
+
+      - name: Package archive (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          STAGE="stage/PixelPlayer-${VERSION}-windows-x86_64"
+          mkdir -p "$STAGE"
+          cp dist/PixelPlayer.exe "$STAGE/PixelPlayer.exe"
+          cp README.md LICENSE VERSION "$STAGE/"
+          mkdir -p release
+          powershell -NoProfile -Command "Compress-Archive -Path 'stage/$(basename "$STAGE")' -DestinationPath 'release/${{ matrix.archive_name }}' -Force"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: release/${{ matrix.archive_name }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          elif [ -n "${{ github.event.inputs.tag_name || '' }}" ]; then
+            TAG="${{ github.event.inputs.tag_name }}"
+          else
+            VERSION="$(tr -d '[:space:]' < VERSION)"
+            TAG="v${VERSION}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Release tag: ${TAG}"
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          echo "Generated checksums:"
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Pixel Player ${{ steps.meta.outputs.tag }}
+          files: |
+            release-assets/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

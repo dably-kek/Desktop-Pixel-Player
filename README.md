@@ -4,7 +4,7 @@ A desktop music player for Windows and Linux, written in Python with PySide6
 and distributed as a single executable (no Python installation needed for end
 users).
 
-**Current version:** `1.2.5` (see `VERSION`).
+**Current version:** `1.3.0` (see `VERSION`).
 
 ## Features
 
@@ -25,10 +25,14 @@ users).
 
 ### Ready-made application
 
-Download the latest `PixelPlayer.exe` from the repository's **Releases**
-section and run it. Windows 10/11 is required.
+Download the latest release archive from the repository's **Releases** section:
 
-On Linux, run from source or build a native binary — see below.
+- **Windows (x86_64):** `PixelPlayer-windows-x86_64.zip` — unpack and run `PixelPlayer.exe` (Windows 10/11).
+- **Linux (x86_64):** `pixelplayer-linux-x86_64.tar.gz` — unpack, then run `./pixelplayer` (or install the included desktop entry/icon manually).
+
+Releases are built automatically by GitHub Actions when a version tag is pushed.
+
+On Linux, you can also run from source or build/install locally — see below.
 
 ### Run from source
 
@@ -143,6 +147,33 @@ If you build the executable while `pixel_core` is installed in the same
 environment, PyInstaller bundles it automatically. Tests: `cargo test` in
 `rust/`, and `python -m unittest discover -s tests -v` at the repository root
 (Rust integration tests are skipped when the extension is not built).
+
+## Release (maintainers)
+
+GitHub Releases are built and published automatically by
+`.github/workflows/release.yml` for `linux-x86_64` and `windows-x86_64`.
+The workflow builds the optional `pixel_core` Rust extension (release mode,
+via `maturin`) and then packages a PyInstaller build. If the Rust build fails,
+packaging continues with the pure Python SoundCloud fallback.
+
+To publish a release:
+
+```bash
+# 1) Bump VERSION (and keep README version in sync)
+echo "1.x.x" > VERSION
+
+# 2) Commit the release-ready changes
+git add VERSION README.md .github/workflows/release.yml
+git commit -m "Release 1.x.x"
+
+# 3) Create and push the tag (triggers the release workflow)
+git tag v1.x.x
+git push origin main
+git push origin v1.x.x
+```
+
+You can also run the workflow manually via **Actions → Release → Run workflow**
+(`workflow_dispatch`); if no tag input is provided it uses `v<VERSION>`.
 
 ## Contributing / workflow rules
 

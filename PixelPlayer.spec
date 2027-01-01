@@ -9,12 +9,28 @@ IS_WIN = sys.platform == "win32"
 APP_NAME = "PixelPlayer" if IS_WIN else "pixelplayer"
 APP_ICON = ["assets/pixel_player.ico"] if IS_WIN else None
 
+# Опциональное Rust-расширение для SoundCloud (pixel_core). Если оно
+# установлено в окружении сборки, явно добавляем в hiddenimports, чтобы
+# PyInstaller гарантированно собрал его (импорт в sc_client.py обёрнут в
+# try/except, поэтому авто-детект может пропустить).
+try:
+    import pixel_core as _pixel_core  # noqa: F401
+
+    HAS_PIXEL_CORE = True
+except Exception:
+    HAS_PIXEL_CORE = False
+
 # Режим сборки:
 #   PP_MODE=onefile (по умолчанию) — один исполняемый файл (как раньше);
 #   PP_MODE=onedir                 — папка с бинарником (быстрее холодный
 #                                    старт: не нужно распаковывать ~200 МБ
 #                                    в %TEMP%/tmp при каждом запуске).
 MODE = os.environ.get("PP_MODE", "onefile").strip().lower()
+
+# UPX-сжатие отключено по умолчанию: на CI-раннерах UPX часто отсутствует,
+# а выигрыш в размере нестабилен. Для локальной сборки можно включить:
+#   PP_UPX=1 python -m PyInstaller PixelPlayer.spec --noconfirm
+USE_UPX = os.environ.get("PP_UPX", "0").strip() == "1"
 
 # Неиспользуемые модули стандартной библиотеки. Приложение — GUI-плеер,
 # тесты/tkinter/pydoc в рантайме не нужны.
@@ -71,12 +87,18 @@ def _is_dropped(dest):
     return any(frag in d for frag in DROP_FRAGMENTS)
 
 
+hiddenimports = ["pixel_core"] if HAS_PIXEL_CORE else []
+if HAS_PIXEL_CORE:
+    print("[spec] pixel_core detected: will be bundled")
+else:
+    print("[spec] pixel_core not found: building with Python fallback only")
+
 a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
     datas=[],
-    hiddenimports=[],
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -105,7 +127,7 @@ if MODE == "onedir":
         debug=False,
         bootloader_ignore_signals=False,
         strip=False,
-        upx=True,
+        upx=USE_UPX,
         console=False,
         disable_windowed_traceback=False,
         argv_emulation=False,
@@ -119,7 +141,7 @@ if MODE == "onedir":
         a.binaries,
         a.datas,
         strip=False,
-        upx=True,
+        upx=USE_UPX,
         upx_exclude=[],
         name=APP_NAME,
     )
@@ -134,7 +156,7 @@ else:
         debug=False,
         bootloader_ignore_signals=False,
         strip=False,
-        upx=True,
+        upx=USE_UPX,
         upx_exclude=[],
         runtime_tmpdir=None,
         console=False,

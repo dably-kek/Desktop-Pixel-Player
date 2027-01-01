@@ -20,3 +20,19 @@
 - `origin` — актуальный репозиторий (`dably-kek/Desktop-Pixel-Player`).
 - `fork` — форк с экспериментальными/дополнительными ветками (`snowy300/Pixel-Player-Extended`).
 - Перед cherry-pick/merge проверять конфликты с `origin/main`.
+
+## Релиз (GitHub Actions)
+
+Релиз собирается автоматически workflow `.github/workflows/release.yml` при push тега `v*.*.*` (или вручную через `workflow_dispatch`).
+
+Порядок:
+1. Обновить `VERSION` (формат `1.x.x`) и при необходимости версию/заметки в `README.md`.
+2. Закоммитить изменения и запушить `main`.
+3. Поставить тег и запушить его:
+
+```bash
+git tag v1.x.x
+git push origin v1.x.x
+```
+
+Workflow соберёт `pixel_core` (Rust, `maturin`, release), упакует PyInstaller-билды для Linux/Windows, сгенерирует `SHA256SUMS.txt` и опубликует GitHub Release с артефактами.
