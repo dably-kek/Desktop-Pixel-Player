@@ -4,7 +4,7 @@ A desktop music player for Windows and Linux, written in Python with PySide6
 and distributed as a single executable (no Python installation needed for end
 users).
 
-**Current version:** `1.2.1` (see `VERSION`).
+**Current version:** `1.2.2` (see `VERSION`).
 
 ## Features
 
@@ -143,6 +143,12 @@ If you build the executable while `pixel_core` is installed in the same
 environment, PyInstaller bundles it automatically. Tests: `cargo test` in
 `rust/`, and `python -m unittest discover -s tests -v` at the repository root
 (Rust integration tests are skipped when the extension is not built).
+
+## Contributing / workflow rules
+
+Repository workflow rules (commit-per-step, version bump per step, README
+updates, Linux/Hyprland desktop cache refresh, and Rust-core fallback
+requirements) are documented in `AGENTS.md` and `CONTRIBUTING.md`.
 
 ## Licensing
 
