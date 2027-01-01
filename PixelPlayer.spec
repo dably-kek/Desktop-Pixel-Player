@@ -81,6 +81,13 @@ DROP_FRAGMENTS = [
     "vulkan-server",
 ]
 
+# System xkbcommon must not be bundled on Linux: a bundled copy can conflict
+# with the host libxkbcommon-x11/Wayland stack and crash with
+# "xkb_context_ref: Assertion `ctx->refcnt' failed" on Arch/Hyprland.
+# Keep Windows packaging behavior unchanged.
+if not IS_WIN:
+    DROP_FRAGMENTS += ["libxkbcommon.so", "libxkbcommon-x11.so"]
+
 
 def _is_dropped(dest):
     d = (dest or "").replace("\\", "/").lower()

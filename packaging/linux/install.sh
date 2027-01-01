@@ -28,8 +28,8 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "$PREFIX/share/icons/hicolor" >/dev/null 2>&1 || true
 fi
 # Обновляем кэш drun/wofi/rofi, чтобы новый/обновлённый .desktop появился сразу.
-rm -f "$HOME/.cache/wofi-drun" "$HOME/.cache/wofi-dmenu" 2>/dev/null || true
-rm -f "$HOME"/.cache/rofi3.druncache "$HOME"/.cache/rofi*.druncache 2>/dev/null || true
+rm -f "$HOME"/.cache/wofi-drun* "$HOME"/.cache/wofi-dmenu 2>/dev/null || true
+rm -f "$HOME"/.cache/rofi*.druncache 2>/dev/null || true
 
 echo "Установлено в $PREFIX"
 echo "Запуск: pixelplayer (или через меню приложений)"
