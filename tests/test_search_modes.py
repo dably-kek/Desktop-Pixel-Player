@@ -97,8 +97,10 @@ class SearchModesTest(unittest.TestCase):
 
     def _list_titles(self):
         lw = self.win.side_panel.listw
+        # Поиск скрывает несовпадающие строки, а не удаляет элементы:
+        # пользователь видит только не скрытые.
         return [lw.item(i).text().splitlines()[0].strip()
-                for i in range(lw.count())]
+                for i in range(lw.count()) if not lw.isRowHidden(i)]
 
     def test_sc_query_does_not_leak_into_library(self):
         """A SoundCloud query must not stay in the library search field."""

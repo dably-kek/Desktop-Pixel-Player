@@ -4,6 +4,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 
 from PySide6.QtCore import (
     Qt, QSize, QUrl, QPropertyAnimation, QEasingCurve, QPoint, QRectF,
@@ -46,7 +47,7 @@ if sys.platform.startswith("linux"):
 from hotkeys import GlobalMediaKeys
 from wave_progress import WaveProgress
 from drawer import SettingsDrawer
-from settings import SettingsStore
+from settings import SettingsStore, DEFAULTS
 from theme import COLORS, ACCENTS, set_accent
 from sc_client import SoundCloud
 
@@ -57,6 +58,14 @@ TRACK_ROW_HEIGHT = 96       # было 66 — под 72px обложку
 TRACK_ITEM_FONT_PT = 11     # текст строки чуть крупнее глобальных 10pt
 TRACK_COVER_MIN = 48
 TRACK_COVER_MAX = 112
+
+# Роль QListWidgetItem: True, если обложка строки уже загружена
+# (ленивая загрузка только видимых строк).
+COVER_DONE_ROLE = Qt.ItemDataRole.UserRole + 1
+
+# Как часто (мс) перерисовывать системный таймлайн (SMTC/MPRIS):
+# прогресс-бар обновляется чаще напрямую, а системный — не чаще 1 Гц.
+TIMELINE_PUSH_MIN_MS = 1000
 
 
 def _row_height_for(size):
@@ -490,7 +499,6 @@ class MainWindow(QMainWindow):
         self._recent = []          # два последних сыгранных трека (для границы цикла)
         self._filter = ""          # текст поиска по трекам
         self._queries = {False: "", True: ""}   # запросы: библиотека / SC
-        self._visible = []         # какие треки библиотеки показаны в списке
         # --- SoundCloud ---
         self._sc_mode = False      # список показывает результаты поиска SC
         self._sc_results = []      # треки последнего поиска
@@ -508,10 +516,32 @@ class MainWindow(QMainWindow):
         self._drawer = None
         self._resume_after_seek = False
 
-        # Аудио
-        self.audio = QAudioOutput()
-        self.player = QMediaPlayer()
-        self.player.setAudioOutput(self.audio)
+        # --- Аудио/системные интеграции создаём отложенно (после первого
+        # кадра): инициализация Qt Multimedia (FFmpeg/аудио-сервер) стоит
+        # около секунды и не должна задерживать появление окна. ---
+        self.audio = None
+        self.player = None
+        self._smtc = None
+        self._smtc_bridge = None
+        self.media_keys = None
+        self._playback_timer = None
+        self._tl_last_pos = None
+        self._tl_last_dur = None
+
+        # --- Ленивые обложки списка: очередь видимых строк и таймер ---
+        self._item_fm = None
+        self._cover_queue = []
+        self._cover_queued = set()
+        self._cover_timer = QTimer(self)
+        self._cover_timer.setInterval(16)
+        self._cover_timer.timeout.connect(self._pump_covers)
+
+        # --- Дебаунс живого предпросмотра размера обложек ---
+        self._pending_cover_size = self.cover_size
+        self._size_timer = QTimer(self)
+        self._size_timer.setSingleShot(True)
+        self._size_timer.setInterval(120)
+        self._size_timer.timeout.connect(self._apply_cover_size)
 
         # SoundCloud: поиск и скачивание идут в фоне, сигналы приходят
         # в GUI-поток. Токены (self._sc_dl / self._sc_save) отсекают
@@ -550,20 +580,16 @@ class MainWindow(QMainWindow):
 
         self.setCentralWidget(central)
 
-        # громкость из настроек
-        vol = int(self.settings.get("volume"))
+        # громкость из настроек (или значение по умолчанию, если
+        # пользователь выключил «Запоминать громкость»)
+        if self.remember:
+            vol = int(self.settings.get("volume"))
+        else:
+            vol = int(DEFAULTS["volume"])
         self._muted = False
         self.player_panel.vol_slider.setValue(vol)
-        self._apply_volume()
         self.player_panel.vol_val.setText(str(vol))
         self.player_panel.set_muted(False)
-
-        # --- Сигналы плеера ---
-        self.player.positionChanged.connect(self._on_position)
-        self.player.durationChanged.connect(self._on_duration)
-        self.player.playbackStateChanged.connect(self._on_state)
-        self.player.mediaStatusChanged.connect(self._on_media_status)
-        self.player.errorOccurred.connect(self._on_error)
 
         # --- Сигналы UI ---
         pp = self.player_panel
@@ -572,7 +598,7 @@ class MainWindow(QMainWindow):
         pp.next_btn.clicked.connect(self._next)
         pp.shuffle_btn.clicked.connect(self._toggle_shuffle)
         pp.repeat_btn.clicked.connect(self._toggle_repeat)
-        pp.progress.seekRequested.connect(self.player.setPosition)
+        pp.progress.seekRequested.connect(self._seek_to)
         pp.progress.seekStarted.connect(self._seek_start)
         pp.progress.seekFinished.connect(self._seek_end)
         pp.vol_slider.valueChanged.connect(self._on_volume)
@@ -586,6 +612,9 @@ class MainWindow(QMainWindow):
         sp.settings_btn.clicked.connect(self._open_settings)
         sp.listw.itemDoubleClicked.connect(self._on_double_click)
         sp.listw.customContextMenuRequested.connect(self._context_menu)
+        # ленивая подгрузка обложек при прокрутке
+        sp.listw.verticalScrollBar().valueChanged.connect(
+            self._schedule_visible_covers)
         sp.search_edit.textChanged.connect(self._on_search)
         sp.seg_lib.clicked.connect(lambda: self._set_sc_mode(False))
         sp.seg_sc.clicked.connect(lambda: self._set_sc_mode(True))
@@ -608,6 +637,45 @@ class MainWindow(QMainWindow):
             sc.setContext(Qt.ShortcutContext.WindowShortcut)
             sc.activated.connect(slot)
             self._shortcuts.append(sc)
+
+        # Список строится сразу, но обложки подгружаются лениво (см.
+        # _schedule_visible_covers), поэтому это быстро даже для тысяч треков.
+        self._refresh_list()
+
+        # Тяжёлый аудио-бэкенд и системные интеграции поднимаем после
+        # первого показа окна (старт — в первом showEvent), чтобы окно
+        # сначала гарантированно отрисовалось.
+        self._playback_started = False
+        self._playback_timer = QTimer(self)
+        self._playback_timer.setSingleShot(True)
+        self._playback_timer.timeout.connect(self._init_playback)
+
+    # ================= Отложенная инициализация аудио =================
+    def _init_playback(self):
+        """Создаёт QMediaPlayer/QAudioOutput и системные медиа-интеграции.
+
+        Вызывается один раз — по таймеру после показа окна или лениво
+        из действия пользователя через _ensure_playback().
+        """
+        if self.player is not None:
+            return
+        try:
+            self.audio = QAudioOutput()
+            self.player = QMediaPlayer()
+            self.player.setAudioOutput(self.audio)
+
+            # --- Сигналы плеера ---
+            self.player.positionChanged.connect(self._on_position)
+            self.player.durationChanged.connect(self._on_duration)
+            self.player.playbackStateChanged.connect(self._on_state)
+            self.player.mediaStatusChanged.connect(self._on_media_status)
+            self.player.errorOccurred.connect(self._on_error)
+        except Exception:
+            # Если аудио-бэкенд недоступен — окно и библиотека продолжают
+            # работать, действия воспроизведения просто ничего не сделают.
+            self.audio = None
+            self.player = None
+            return
 
         # Системные медиа-контролы: Windows — SMTC, Linux — MPRIS.
         # Ошибка интеграции не фатальна: плеер работает и без них.
@@ -644,7 +712,7 @@ class MainWindow(QMainWindow):
             self._smtc = None
             self._smtc_bridge = None
 
-        # Громкость выставлялась до появления MPRIS — синхронизируем виджет.
+        # Громкость из слайдера — в аудио-выход и (если есть) в системный виджет.
         self._apply_volume()
 
         # Глобальные медиа-клавиши — работают, когда окно не в фокусе
@@ -662,7 +730,32 @@ class MainWindow(QMainWindow):
         else:
             self.media_keys = None
 
-        self._refresh_list()
+    def _ensure_playback(self):
+        """Гарантирует созданный плеер для действий пользователя."""
+        if self.player is None:
+            self._init_playback()
+        return self.player
+
+    def _seek_to(self, ms):
+        player = self._ensure_playback()
+        if player is not None:
+            player.setPosition(int(ms))
+
+    # ================= События окна =================
+    def showEvent(self, event):
+        super().showEvent(event)
+        # после первого показа известен реальный размер вьюпорта —
+        # можно загрузить обложки первой видимой страницы
+        self._schedule_visible_covers()
+        # и только после первого кадра поднимаем тяжёлый аудио-бэкенд
+        if not self._playback_started and self.player is None:
+            self._playback_started = True
+            self._playback_timer.start(120)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if getattr(self, "side_panel", None) is not None:
+            self._schedule_visible_covers()
 
     # ================= Боковое меню =================
     def _toggle_side(self):
@@ -706,7 +799,9 @@ class MainWindow(QMainWindow):
             else:
                 self._sc_timer.start()   # дегаунс: не мучаем API на каждую букву
             return
-        self._refresh_list()
+        # Библиотека: элементы уже построены — только прячем несовпадающие,
+        # без пересоздания списка и повторного декодирования обложек.
+        self._apply_library_filter()
 
     # ================= SoundCloud =================
     def _set_sc_mode(self, on):
@@ -775,11 +870,18 @@ class MainWindow(QMainWindow):
             vp = self.side_width - 40
         return max(60, vp - self.cover_size - 60)
 
-    def _track_item_text(self, title, artist="", suffix=""):
+    def _track_fm(self):
+        """Один QFontMetrics для всех строк (создание на каждую строку
+        при перестройке списка — заметная лишняя работа)."""
+        if self._item_fm is None:
+            f = QFont()
+            f.setPointSize(TRACK_ITEM_FONT_PT)
+            self._item_fm = QFontMetrics(f)
+        return self._item_fm
+
+    def _track_item_text(self, title, artist="", suffix="", fm=None):
         """Ровно две строки: название (с «…») и автор (с «…»)."""
-        f = QFont()
-        f.setPointSize(TRACK_ITEM_FONT_PT)
-        fm = QFontMetrics(f)
+        fm = fm or self._track_fm()
         w = self._track_text_width()
         first = fm.elidedText(str(title or "—"), Qt.ElideRight, w)
         second = fm.elidedText(
@@ -790,6 +892,9 @@ class MainWindow(QMainWindow):
         """Заполняет список результатами SoundCloud (или подсказкой)."""
         lw = self.side_panel.listw
         lw.clear()
+        # строки списка теперь принадлежат SC — библиотечная очередь
+        # обложек не должна до них дотянуться
+        self._cancel_covers()
 
         def hint(text):
             vp = max(self.side_width - 40,
@@ -853,6 +958,8 @@ class MainWindow(QMainWindow):
         запроса только первыми ~16 КБ и «замерзает» — поэтому скачиваем
         кусками Range и играем с диска."""
         if not (0 <= row < len(self._sc_results)):
+            return
+        if self._ensure_playback() is None:
             return
         track = self._sc_results[row]
         self._sc_dl += 1
@@ -1002,38 +1109,178 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl(url))
 
     def _row_to_index(self, row):
-        """Номер строки в видимом списке -> индекс в библиотеке."""
-        if 0 <= row < len(self._visible):
-            return self._visible[row]
+        """Номер строки списка == индекс в библиотеке: элементы создаются
+        по одному на трек и никогда не переупорядочиваются, а фильтр лишь
+        прячет строки (hidden rows сохраняют свой row)."""
+        if 0 <= row < len(self.library.tracks):
+            return row
         return -1
 
     def _refresh_list(self, keep_current=True):
-        self.side_panel.listw.clear()
-        self._visible = []
-        q = self._filter
-        for i, t in enumerate(self.library.tracks):
-            if q and q not in (t.get("title") or "").lower() \
-                    and q not in (t.get("artist") or "").lower():
-                continue
-            self._visible.append(i)
-            it = QListWidgetItem(self._track_item_text(
-                t["title"], t.get("artist")))
+        """Полная перестройка элементов (состав библиотеки или размер
+        обложек). Для поиска используется _apply_library_filter — он
+        прячет строки и не пересоздаёт список."""
+        self._rebuild_library_items(keep_current=keep_current)
+
+    def _rebuild_library_items(self, keep_current=True):
+        lw = self.side_panel.listw
+        self._cancel_covers()
+        lw.clear()
+        fm = self._track_fm()
+        for t in self.library.tracks:
+            it = QListWidgetItem(
+                self._track_item_text(t["title"], t.get("artist"), fm=fm))
             cover = t.get("cover")
-            pm = load_cover(cover, self.cover_size, TRACK_COVER_RADIUS) if cover \
-                else placeholder(self.cover_size, TRACK_COVER_RADIUS)
-            it.setIcon(QIcon(pm))
+            # Сразу ставим лёгкую заглушку; настоящую обложку подгрузим
+            # лениво, когда строка попадёт в область видимости.
+            it.setIcon(QIcon(placeholder(self.cover_size, TRACK_COVER_RADIUS)))
+            it.setData(COVER_DONE_ROLE, not cover)
             it.setSizeHint(QSize(0, self.row_height))
             f = it.font()
             f.setPointSize(TRACK_ITEM_FONT_PT)
             it.setFont(f)
-            self.side_panel.listw.addItem(it)
+            lw.addItem(it)
+        self._apply_library_filter()
+        if keep_current and 0 <= self.current < lw.count() \
+                and not lw.isRowHidden(self.current):
+            lw.setCurrentRow(self.current)
+
+    def _apply_library_filter(self):
+        """Быстрый фильтр без пересоздания элементов: прячет строки,
+        не совпадающие с self._filter. 2000 строк — порядка миллисекунд."""
+        lw = self.side_panel.listw
+        q = self._filter
         total = len(self.library.tracks)
-        shown = len(self._visible)
+        shown = 0
+        lw.setUpdatesEnabled(False)
+        try:
+            for row, t in enumerate(self.library.tracks):
+                hit = (not q) \
+                    or (q in (t.get("title") or "").lower()) \
+                    or (q in (t.get("artist") or "").lower())
+                lw.setRowHidden(row, not hit)
+                if hit:
+                    shown += 1
+        finally:
+            lw.setUpdatesEnabled(True)
+        # Старая реализация пересоздавала элементы (clear/addItem), и скролл
+        # всегда возвращался наверх. Скрытие строк сохраняет значение
+        # скроллбара — без явного сброса глубокий скролл + новый запрос
+        # показывал бы хвост результатов вместо первых совпадений.
+        lw.verticalScrollBar().setValue(0)
         self.side_panel.count_lbl.setText(
-            f"{shown}/{total}" if q else str(total)
-        )
-        if keep_current and self.current in self._visible:
-            self.side_panel.listw.setCurrentRow(self._visible.index(self.current))
+            f"{shown}/{total}" if q else str(total))
+        # только что показанные строки могут нуждаться в обложках
+        self._schedule_visible_covers()
+
+    # ---------------- ленивая загрузка обложек ----------------
+    def _cancel_covers(self):
+        """Сбрасывает очередь фоновой подгрузки (при любой перестройке
+        списка строки получают новый смысл)."""
+        self._cover_queue = []
+        self._cover_queued = set()
+        timer = getattr(self, "_cover_timer", None)
+        if timer is not None:
+            timer.stop()
+
+    def _visible_row_range(self):
+        """Диапазон row, пересекающий вьюпорт (+overscan в 6 строк).
+
+        Нижнюю границу нельзя брать одной пробой у нижнего края: когда
+        результатов мало или это последняя страница, точка попадает в
+        пустую область и indexAt возвращает -1. Поэтому пробуем несколько
+        точек и подстраховываемся оценкой по высоте строки; диапазон
+        всегда возвращаем согласованным (lo <= hi).
+        """
+        lw = self.side_panel.listw
+        n = lw.count()
+        if n <= 0:
+            return 0, -1
+        vp = lw.viewport()
+        h = max(10, vp.height())
+        top = lw.indexAt(QPoint(8, 8)).row()
+        if top < 0:
+            top = 0
+        bottom = -1
+        for y in (h - 8, int(h * 0.75), h // 2, 40):
+            r = lw.indexAt(QPoint(8, max(4, y))).row()
+            if r > bottom:
+                bottom = r
+        if bottom < 0:
+            row_h = max(1, self.row_height)
+            bottom = min(n - 1, top + max(1, h // row_h))
+        bottom = max(bottom, min(n - 1, top))
+        lo = max(0, top - 6)
+        hi = min(n - 1, bottom + 6)
+        if hi < lo:
+            hi = lo
+        return lo, hi
+
+    def _schedule_visible_covers(self, *args):
+        """Ставит в очередь обложки строк, видимых сейчас во вьюпорте."""
+        if getattr(self, "_sc_mode", False):
+            return
+        if not hasattr(self, "side_panel"):
+            return
+        lw = self.side_panel.listw
+        if lw.count() == 0 or not lw.isVisible():
+            return
+        lo, hi = self._visible_row_range()
+        if hi < lo:
+            return
+        rows = [r for r in range(lo, hi + 1) if not lw.isRowHidden(r)]
+        self._enqueue_cover_rows(rows, priority=True)
+
+    def _enqueue_cover_rows(self, rows, priority=False):
+        lw = self.side_panel.listw
+        fresh = []
+        for r in rows:
+            if not (0 <= r < len(self.library.tracks)) or r in self._cover_queued:
+                continue
+            it = lw.item(r)
+            if it is None or it.data(COVER_DONE_ROLE) is True:
+                continue
+            fresh.append(r)
+        if not fresh:
+            return
+        if priority:
+            head = set(fresh)
+            self._cover_queue = fresh + [
+                r for r in self._cover_queue if r not in head]
+        else:
+            self._cover_queue.extend(fresh)
+        self._cover_queued.update(fresh)
+        if not self._cover_timer.isActive():
+            self._cover_timer.start()
+
+    def _pump_covers(self):
+        """Обрабатывает очередь обложек небольшими порциями по времени,
+        чтобы декодирование не занимало GUI-поток надолго."""
+        if self._sc_mode:
+            self._cancel_covers()
+            return
+        lw = self.side_panel.listw
+        budget_s = 0.012
+        start = time.perf_counter()
+        while self._cover_queue:
+            if time.perf_counter() - start > budget_s:
+                break
+            r = self._cover_queue.pop(0)
+            self._cover_queued.discard(r)
+            if not (0 <= r < len(self.library.tracks)):
+                continue
+            it = lw.item(r)
+            if it is None or it.data(COVER_DONE_ROLE) is True:
+                continue
+            if lw.isRowHidden(r):
+                continue  # показана — вернём в очередь через _schedule
+            cover = self.library.tracks[r].get("cover")
+            if cover:
+                pm = load_cover(cover, self.cover_size, TRACK_COVER_RADIUS)
+                it.setIcon(QIcon(pm))
+            it.setData(COVER_DONE_ROLE, True)
+        if not self._cover_queue:
+            self._cover_timer.stop()
 
     # ================= Контекстное меню =================
     def _context_menu(self, pos):
@@ -1207,13 +1454,15 @@ class MainWindow(QMainWindow):
             return
         delete_file = cb.isChecked()
 
+        player_ready = self.player is not None
         was_playing = (
-            row == self.current
+            row == self.current and player_ready
             and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
         )
         if self.current == row:
-            self.player.stop()
-            self.player.setSource(QUrl())
+            if player_ready:
+                self.player.stop()
+                self.player.setSource(QUrl())
             self.current = -1
             self.player_panel.set_track("Ничего не играет", "—", None)
             self.player_panel.set_progress(0, 0)
@@ -1240,6 +1489,8 @@ class MainWindow(QMainWindow):
     def _play_index(self, idx):
         if not (0 <= idx < len(self.library.tracks)):
             return
+        if self._ensure_playback() is None:
+            return
         # играем локальный трек — отложенная загрузка из SC отменяется
         self._sc_dl += 1
         self._sc_active = False
@@ -1265,10 +1516,13 @@ class MainWindow(QMainWindow):
         self.player.play()
         self.player_panel.set_track(t["title"], t["artist"], t.get("cover"))
         self._smtc_set_meta(t["title"], t["artist"])
-        if idx in self._visible:
-            self.side_panel.listw.setCurrentRow(self._visible.index(idx))
+        lw = self.side_panel.listw
+        if 0 <= idx < lw.count() and not lw.isRowHidden(idx):
+            lw.setCurrentRow(idx)
 
     def _toggle_play(self):
+        if self._ensure_playback() is None:
+            return
         if self._sc_active:
             if self.player.source().isEmpty():
                 return   # трек ещё качается или загрузка не удалась
@@ -1349,6 +1603,8 @@ class MainWindow(QMainWindow):
         self._play_index(nxt)
 
     def _prev(self):
+        if self._ensure_playback() is None:
+            return
         if self.player.position() > 3000:
             self.player.setPosition(0)
             return
@@ -1408,6 +1664,9 @@ class MainWindow(QMainWindow):
 
     def _seek_start(self):
         """Ползунок взяли в руки — если играло, ставим на паузу."""
+        if self.player is None:
+            self._resume_after_seek = False
+            return
         self._resume_after_seek = (
             self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
         )
@@ -1416,13 +1675,19 @@ class MainWindow(QMainWindow):
 
     def _seek_end(self):
         """Ползунок отпустили — если до этого играло, продолжаем."""
-        if self._resume_after_seek:
+        if self._resume_after_seek and self.player is not None:
             self._resume_after_seek = False
             self.player.play()
+        # перемотка могла быть мельче порога троттлинга, а на паузе тиков
+        # позиции больше нет — проталкиваем новую позицию в системный виджет
+        if self.player is not None:
+            self._sync_timeline(force=True)
 
     def _apply_volume(self):
         v = 0 if self._muted else int(self.player_panel.vol_slider.value())
-        self.audio.setVolume(v / 100.0)
+        # аудио-бэкенд создаётся отложенно — до него громкость только в слайдере
+        if self.audio is not None:
+            self.audio.setVolume(v / 100.0)
         # Linux/MPRIS: отдаём громкость в системный виджет плеера
         smtc = getattr(self, "_smtc", None)
         if smtc is not None and hasattr(smtc, "set_volume"):
@@ -1446,17 +1711,46 @@ class MainWindow(QMainWindow):
         return self.player.duration()
 
     def _on_position(self, pos):
-        self.player_panel.set_progress(pos, self._display_duration())
-        if self._smtc is not None:
-            try:
-                self._smtc.update_timeline(pos, self._display_duration())
-            except Exception:
-                pass
+        dur = self._display_duration()
+        # прогресс-бар и время обновляем на каждый тик (плавно)
+        self.player_panel.set_progress(pos, dur)
+        # а вот системный таймлайн (COM/D-Bus) — не чаще ~1 Гц
+        self._sync_timeline(pos, dur)
+
+    def _sync_timeline(self, pos=None, dur=None, force=False):
+        """Обновляет позицию в SMTC/MPRIS с троттлингом.
+
+        Прогресс в самом приложении обновляется отдельно и всегда плавно;
+        системным виджетам достаточно ~1 обновления в секунду, а на Windows
+        каждый update_timeline — это несколько COM-вызовов.
+        """
+        smtc = self._smtc
+        if smtc is None:
+            return
+        if pos is None:
+            pos = self.player.position() if self.player is not None else 0
+        if dur is None:
+            dur = self._display_duration() if self.player is not None else 0
+        pos = max(0, int(pos or 0))
+        dur = max(0, int(dur or 0))
+        last_pos, last_dur = self._tl_last_pos, self._tl_last_dur
+        jumped = last_pos is None or pos < last_pos \
+            or abs(pos - last_pos) >= TIMELINE_PUSH_MIN_MS
+        dur_changed = dur != last_dur
+        if not (force or jumped or dur_changed):
+            return
+        try:
+            smtc.update_timeline(pos, dur)
+        except Exception:
+            pass
+        self._tl_last_pos = pos
+        self._tl_last_dur = dur
 
     def _on_duration(self, dur):
         self.player_panel.set_progress(
             self.player.position(), self._display_duration()
         )
+        self._sync_timeline(force=True)
 
     def _on_smtc_button(self, btn):
         """Кнопки из системных медиа-контролов (Play/Pause/Next/Previous)."""
@@ -1487,8 +1781,7 @@ class MainWindow(QMainWindow):
             return
         try:
             self._smtc.set_metadata(title, artist)
-            self._smtc.update_timeline(self.player.position(),
-                                       self._display_duration())
+            self._sync_timeline(force=True)
         except Exception:
             pass
 
@@ -1499,8 +1792,7 @@ class MainWindow(QMainWindow):
         if self._smtc is not None:
             try:
                 self._smtc.set_status(playing)
-                self._smtc.update_timeline(self.player.position(),
-                                           self._display_duration())
+                self._sync_timeline(force=True)
             except Exception:
                 pass
 
@@ -1560,15 +1852,27 @@ class MainWindow(QMainWindow):
         self._drawer.open_drawer()
 
     def _preview_cover_size(self, size):
-        """Живой предпросмотр размера обложек во время настройки."""
+        """Живой предпросмотр размера обложек во время настройки.
+
+        Перетаскивание слайдера шлёт значение на каждый пиксель —
+        пересобирать список с новым размером на каждый тик дорого
+        (декодирование обложек под новый размер). Перезапускаем дебаунс
+        и применяем размер, когда пользователь остановился."""
         size = max(TRACK_COVER_MIN, min(TRACK_COVER_MAX, int(size)))
+        self._pending_cover_size = size
+        self._size_timer.start()
+
+    def _apply_cover_size(self):
+        """Собственно применение размера обложек (после дебаунса)."""
+        size = self._pending_cover_size
         if size == self.cover_size:
             return
         self.cover_size = size
         self.row_height = _row_height_for(size)
-        self.side_panel.listw.setIconSize(QSize(size, size))
+        lw = self.side_panel.listw
+        lw.setIconSize(QSize(size, size))
         self.side_panel.cover_size = size
-        vbar = self.side_panel.listw.verticalScrollBar()
+        vbar = lw.verticalScrollBar()
         scroll = vbar.value()
         if self._sc_mode:
             self._render_sc_list()
@@ -1593,7 +1897,8 @@ class MainWindow(QMainWindow):
         else:
             self.settings.set("accent_hex", hexv or "", save=False)
         self.settings.save()
-        playing = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        playing = self.player is not None and \
+            self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
         self.player_panel.recolor(playing)
         # кнопки боковой панели
         self.side_panel.add_btn.setIcon(icon_plus(COLORS["on_primary"], 18))
@@ -1601,6 +1906,15 @@ class MainWindow(QMainWindow):
         self.side_panel.listw.update()
 
     def closeEvent(self, event):
+        # останавливаем отложенные таймеры, чтобы они не сработали на
+        # уже закрывающемся окне
+        for name in ("_playback_timer", "_size_timer", "_cover_timer", "_sc_timer"):
+            t = getattr(self, name, None)
+            if t is not None:
+                try:
+                    t.stop()
+                except Exception:
+                    pass
         if self._smtc is not None:
             try:
                 self._smtc.close()
@@ -1608,7 +1922,10 @@ class MainWindow(QMainWindow):
                 pass
         if getattr(self, "media_keys", None) is not None:
             self.media_keys.stop()
-        self.settings.set("volume", int(self.player_panel.vol_slider.value()), save=False)
+        # громкость запоминаем только если включена соответствующая настройка
+        if self.remember:
+            self.settings.set(
+                "volume", int(self.player_panel.vol_slider.value()), save=False)
         self.settings.save()
         super().closeEvent(event)
 

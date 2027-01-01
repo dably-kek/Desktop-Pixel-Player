@@ -23,7 +23,17 @@ def round_pixmap(pix, radius):
     return out
 
 
+# Заглушки одинаковы для всех строк одного размера — рисуем один раз
+# и переиспользуем (при перестройке списка без обложек это экономит
+# сотни QPainter-сессий).
+_placeholder_cache = {}
+
+
 def placeholder(size, radius=0):
+    key = (int(size), int(radius))
+    cached = _placeholder_cache.get(key)
+    if cached is not None:
+        return cached
     pm = QPixmap(size, size)
     pm.fill(QColor("#2A2A33"))
     p = QPainter(pm)
@@ -36,6 +46,7 @@ def placeholder(size, radius=0):
     p.end()
     if radius:
         pm = round_pixmap(pm, radius)
+    _placeholder_cache[key] = pm
     return pm
 
 
