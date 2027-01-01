@@ -1,0 +1,16 @@
+# Gradle
+.gradle/
+build/
+**/build/
+local.properties
+
+# Gradle wrapper binaries/logs (wrapper jar may be generated locally later)
+gradle/wrapper/gradle-wrapper.jar
+gradlew
+gradlew.bat
+
+# IDE
+.idea/
+*.iml
+.kotlin/
+DS_Store

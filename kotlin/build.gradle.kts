@@ -1,0 +1,7 @@
+plugins {
+    // Versions are intentionally explicit for the isolated scaffold.
+    // Bump when the Kotlin migration toolchain is pinned in CI.
+    kotlin("jvm") version "2.1.0" apply false
+    id("org.jetbrains.compose") version "1.7.3" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.1.0" apply false
+}

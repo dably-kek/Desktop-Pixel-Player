@@ -1,0 +1,31 @@
+plugins {
+    kotlin("jvm")
+    id("org.jetbrains.compose")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+group = "com.pixelplayer"
+version = rootProject.file("../VERSION").readText().trim().ifEmpty { "0.0.0" }
+
+kotlin {
+    jvmToolchain(21)
+}
+
+dependencies {
+    implementation(compose.desktop.currentOs)
+    implementation(compose.material3)
+    implementation(compose.components.resources)
+}
+
+compose.desktop {
+    application {
+        mainClass = "com.pixelplayer.app.MainKt"
+
+        nativeDistributions {
+            // Packaging is intentionally deferred until feature parity.
+            targetFormats()
+            packageName = "PixelPlayer"
+            packageVersion = version
+        }
+    }
+}
