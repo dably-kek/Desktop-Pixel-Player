@@ -4,7 +4,7 @@ A desktop music player for Windows and Linux, written in Python with PySide6
 and distributed as a single executable (no Python installation needed for end
 users).
 
-**Current version:** `1.2.3` (see `VERSION`).
+**Current version:** `1.2.4` (see `VERSION`).
 
 ## Features
 
@@ -76,7 +76,7 @@ The exe appears in `dist\PixelPlayer.exe`.
 Linux:
 
 ```bash
-packaging/linux/build.sh      # build into dist/linux
+packaging/linux/build.sh      # build into dist/linux (also builds optional Rust core when cargo is available)
 packaging/linux/install.sh    # install into ~/.local
 ```
 
