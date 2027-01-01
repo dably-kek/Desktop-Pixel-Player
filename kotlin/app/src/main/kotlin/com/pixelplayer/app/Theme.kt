@@ -1,6 +1,5 @@
 package com.pixelplayer.app
 
-import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -10,11 +9,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.sp
 import java.io.File
 
 // M3 tonal surface roles (dark fallback scheme, no dynamic matugen in Step 1).
+// Surfaces are the only depth mechanism (no borders / no decorative shadows).
 private val PixelColorScheme = darkColorScheme(
     primary = Color(0xFFD0BCFF),
     onPrimary = Color(0xFF381E72),
@@ -75,6 +74,7 @@ private fun loadFontFamily(
 data class PixelAssets(
     val uiFont: FontFamily,
     val iconFont: FontFamily?,
+    val iconFilledFont: FontFamily?,
 )
 
 fun loadPixelAssets(): PixelAssets {
@@ -83,6 +83,7 @@ fun loadPixelAssets(): PixelAssets {
             "../assets/fonts/Google_Sans_Flex/GoogleSansFlex-VariableFont_ROND,opsz,slnt,wdth,wght.ttf",
             "assets/fonts/Google_Sans_Flex/GoogleSansFlex-VariableFont_ROND,opsz,slnt,wdth,wght.ttf",
             "../assets/fonts/Google_Sans_Flex/static/GoogleSansFlex_24pt-Regular.ttf",
+            "../assets/fonts/Google_Sans_Flex/static/GoogleSansFlex_24pt-Medium.ttf",
         ),
         fallback = FontFamily.SansSerif,
     )
@@ -96,28 +97,48 @@ fun loadPixelAssets(): PixelAssets {
         fallback = FontFamily.Default,
     ).let { if (it == FontFamily.Default) null else it }
 
-    return PixelAssets(uiFont = uiFont, iconFont = iconFont)
+    // Static filled font gives a reliable filled glyph (pause/play) even when
+    // variable-font axis control is unavailable in the Compose Desktop runtime.
+    val iconFilledFont = loadFontFamily(
+        candidates = listOf(
+            "../assets/fonts/MaterialSymbolsRounded_Filled-Regular.ttf",
+            "assets/fonts/MaterialSymbolsRounded_Filled-Regular.ttf",
+            "../assets/icons/m3/MaterialSymbolsRounded-VariableFont_FILL,GRAD,opsz,wght.ttf",
+            "assets/icons/m3/MaterialSymbolsRounded-VariableFont_FILL,GRAD,opsz,wght.ttf",
+        ),
+        fallback = FontFamily.Default,
+    ).let { if (it == FontFamily.Default) null else it }
+
+    return PixelAssets(uiFont = uiFont, iconFont = iconFont, iconFilledFont = iconFilledFont)
 }
 
 private fun pixelTypography(font: FontFamily): Typography {
     val base = Typography()
     fun TextStyle.withFont() = copy(fontFamily = font)
+    // Tabular numbers keep timecodes/durations from jittering during playback.
+    val tabular = "tnum"
     return Typography(
         displayLarge = base.displayLarge.withFont(),
         displayMedium = base.displayMedium.withFont(),
         displaySmall = base.displaySmall.withFont(),
-        headlineLarge = base.headlineLarge.withFont().copy(fontWeight = FontWeight.SemiBold),
-        headlineMedium = base.headlineMedium.withFont().copy(fontWeight = FontWeight.SemiBold),
+        headlineLarge = base.headlineLarge.withFont().copy(fontWeight = FontWeight.Bold),
+        headlineMedium = base.headlineMedium.withFont().copy(
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.2).sp,
+        ),
         headlineSmall = base.headlineSmall.withFont().copy(fontWeight = FontWeight.SemiBold),
         titleLarge = base.titleLarge.withFont().copy(fontWeight = FontWeight.SemiBold),
         titleMedium = base.titleMedium.withFont().copy(fontWeight = FontWeight.Medium),
-        titleSmall = base.titleSmall.withFont().copy(fontWeight = FontWeight.Medium),
+        titleSmall = base.titleSmall.withFont().copy(fontWeight = FontWeight.SemiBold),
         bodyLarge = base.bodyLarge.withFont(),
         bodyMedium = base.bodyMedium.withFont(),
         bodySmall = base.bodySmall.withFont(),
-        labelLarge = base.labelLarge.withFont().copy(fontWeight = FontWeight.Medium),
-        labelMedium = base.labelMedium.withFont(),
-        labelSmall = base.labelSmall.withFont(),
+        labelLarge = base.labelLarge.withFont().copy(fontWeight = FontWeight.SemiBold),
+        labelMedium = base.labelMedium.withFont().copy(
+            fontWeight = FontWeight.Medium,
+            fontFeatureSettings = tabular,
+        ),
+        labelSmall = base.labelSmall.withFont().copy(fontFeatureSettings = tabular),
     )
 }
 

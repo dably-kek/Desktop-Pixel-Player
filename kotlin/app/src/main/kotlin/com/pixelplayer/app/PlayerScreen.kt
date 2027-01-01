@@ -1,6 +1,5 @@
 package com.pixelplayer.app
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -13,8 +12,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,7 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -44,10 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -64,15 +58,25 @@ import kotlin.math.sin
 private data class DemoTrack(
     val title: String,
     val artist: String,
-    val duration: String,
-)
+    val durationSeconds: Int,
+) {
+    val durationLabel: String
+        get() = formatTime(durationSeconds)
+}
 
 private val demoTracks = listOf(
-    DemoTrack("Neon Drift", "Pixel Player", "3:24"),
-    DemoTrack("Midnight Signal", "Synth Archive", "4:01"),
-    DemoTrack("Soft Static", "Low Frequency", "2:58"),
-    DemoTrack("Afterglow", "Glass Waves", "3:47"),
+    DemoTrack("Neon Drift", "Pixel Player", 3 * 60 + 24),
+    DemoTrack("Midnight Signal", "Synth Archive", 4 * 60 + 1),
+    DemoTrack("Soft Static", "Low Frequency", 2 * 60 + 58),
+    DemoTrack("Afterglow", "Glass Waves", 3 * 60 + 47),
 )
+
+private fun formatTime(totalSeconds: Int): String {
+    val s = totalSeconds.coerceAtLeast(0)
+    val m = s / 60
+    val sec = s % 60
+    return "%d:%02d".format(m, sec)
+}
 
 @Composable
 fun PlayerScreen(assets: PixelAssets, modifier: Modifier = Modifier) {
@@ -90,22 +94,25 @@ fun PlayerScreen(assets: PixelAssets, modifier: Modifier = Modifier) {
         }
     }
 
+    val track = demoTracks[selectedTrack]
+    val elapsedLabel = formatTime((progress * track.durationSeconds).toInt())
+
     Row(
         modifier = modifier
             .fillMaxSize()
             .background(colors.surface)
-            .padding(20.dp),
-        horizontalArrangement = Arrangement.spacedBy(20.dp),
+            .padding(24.dp),
+        horizontalArrangement = Arrangement.spacedBy(24.dp),
     ) {
         // Main player pane
         Surface(
-            modifier = Modifier.weight(1.1f).fillMaxHeight(),
+            modifier = Modifier.weight(1.15f).fillMaxHeight(),
             color = colors.surfaceContainerLow,
             shape = RoundedCornerShape(32.dp),
         ) {
             Column(
-                modifier = Modifier.fillMaxSize().padding(28.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                modifier = Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
@@ -113,74 +120,106 @@ fun PlayerScreen(assets: PixelAssets, modifier: Modifier = Modifier) {
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.onSurfaceVariant,
                     modifier = Modifier.align(Alignment.Start),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
 
                 CoverPlaceholder(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .weight(1f)
+                        .padding(horizontal = 12.dp),
                     iconFont = assets.iconFont,
+                    iconFilledFont = assets.iconFilledFont,
                 )
 
                 TrackHeader(
-                    title = demoTracks[selectedTrack].title,
-                    artist = demoTracks[selectedTrack].artist,
+                    title = track.title,
+                    artist = track.artist,
                 )
 
                 WavyProgress(
                     isPlaying = isPlaying,
                     progress = progress,
-                    modifier = Modifier.fillMaxWidth().height(28.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(32.dp),
                     activeColor = colors.primary,
                     trackColor = colors.surfaceContainerHighest,
                     thumbColor = colors.primary,
+                    stopColor = colors.onSurfaceVariant.copy(alpha = 0.45f),
                 )
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("1:13", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                    Text(demoTracks[selectedTrack].duration, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    Text(
+                        text = elapsedLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = track.durationLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                    )
                 }
 
                 TransportControls(
                     isPlaying = isPlaying,
                     onPlayPause = { isPlaying = !isPlaying },
-                    onPrev = { selectedTrack = (selectedTrack - 1 + demoTracks.size) % demoTracks.size },
-                    onNext = { selectedTrack = (selectedTrack + 1) % demoTracks.size },
+                    onPrev = {
+                        selectedTrack = (selectedTrack - 1 + demoTracks.size) % demoTracks.size
+                        progress = 0f
+                    },
+                    onNext = {
+                        selectedTrack = (selectedTrack + 1) % demoTracks.size
+                        progress = 0f
+                    },
                     iconFont = assets.iconFont,
+                    iconFilledFont = assets.iconFilledFont,
                 )
             }
         }
 
         // Track list pane
         Surface(
-            modifier = Modifier.weight(0.9f).fillMaxHeight(),
+            modifier = Modifier.weight(0.85f).fillMaxHeight(),
             color = colors.surfaceContainerLow,
             shape = RoundedCornerShape(32.dp),
         ) {
             Column(
-                modifier = Modifier.fillMaxSize().padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize().padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
                     text = "Library",
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "M3 Expressive draft — placeholders only",
+                    text = "Local preview · ${demoTracks.size} tracks",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+
                 Spacer(Modifier.height(4.dp))
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    itemsIndexed(demoTracks) { index, track ->
+
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    itemsIndexed(demoTracks) { index, item ->
                         TrackRow(
-                            track = track,
+                            track = item,
                             selected = index == selectedTrack,
                             iconFont = assets.iconFont,
+                            iconFilledFont = assets.iconFilledFont,
                             onClick = { selectedTrack = index },
                         )
                     }
@@ -191,41 +230,63 @@ fun PlayerScreen(assets: PixelAssets, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun CoverPlaceholder(modifier: Modifier = Modifier, iconFont: FontFamily?) {
+private fun CoverPlaceholder(
+    modifier: Modifier = Modifier,
+    iconFont: FontFamily?,
+    iconFilledFont: FontFamily?,
+) {
     val colors = MaterialTheme.colorScheme
-    Surface(
+    Box(
         modifier = modifier,
-        color = colors.primaryContainer,
-        shape = RoundedCornerShape(28.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            // Tonal decorative circles (no borders/shadows) for depth.
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                drawCircle(
-                    color = colors.onPrimaryContainer.copy(alpha = 0.08f),
-                    radius = size.minDimension * 0.42f,
-                    center = Offset(size.width * 0.78f, size.height * 0.28f),
-                )
-                drawCircle(
-                    color = colors.primary.copy(alpha = 0.12f),
-                    radius = size.minDimension * 0.30f,
-                    center = Offset(size.width * 0.22f, size.height * 0.76f),
-                )
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                IconGlyph(
-                    name = "music_note",
-                    iconFont = iconFont,
-                    fallback = "♪",
-                    size = 72.dp,
-                    color = colors.onPrimaryContainer,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Pixel Player",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.onPrimaryContainer.copy(alpha = 0.9f),
-                )
+        Surface(
+            modifier = Modifier
+                .fillMaxHeight()
+                .aspectRatio(1f),
+            color = colors.primaryContainer,
+            shape = RoundedCornerShape(32.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                // Tonal decorative circles (no borders/shadows) for depth.
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawCircle(
+                        color = colors.onPrimaryContainer.copy(alpha = 0.08f),
+                        radius = size.minDimension * 0.44f,
+                        center = Offset(size.width * 0.78f, size.height * 0.26f),
+                    )
+                    drawCircle(
+                        color = colors.primary.copy(alpha = 0.14f),
+                        radius = size.minDimension * 0.30f,
+                        center = Offset(size.width * 0.22f, size.height * 0.76f),
+                    )
+                    drawCircle(
+                        color = colors.onPrimaryContainer.copy(alpha = 0.05f),
+                        radius = size.minDimension * 0.16f,
+                        center = Offset(size.width * 0.24f, size.height * 0.24f),
+                    )
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    IconGlyph(
+                        name = "music_note",
+                        iconFont = iconFont,
+                        iconFilledFont = iconFilledFont,
+                        fallback = "♪",
+                        size = 84.dp,
+                        color = colors.onPrimaryContainer,
+                        filled = true,
+                    )
+                    Text(
+                        text = "Pixel Player",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.onPrimaryContainer.copy(alpha = 0.92f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -237,7 +298,7 @@ private fun TrackHeader(title: String, artist: String) {
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
             text = title,
@@ -248,7 +309,7 @@ private fun TrackHeader(title: String, artist: String) {
         )
         Text(
             text = artist,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Normal),
+            style = MaterialTheme.typography.titleMedium,
             color = colors.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -264,6 +325,7 @@ private fun WavyProgress(
     activeColor: Color,
     trackColor: Color,
     thumbColor: Color,
+    stopColor: Color,
 ) {
     val amplitude by animateFloatAsState(
         targetValue = if (isPlaying) 1f else 0f,
@@ -278,7 +340,7 @@ private fun WavyProgress(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = LinearEasing),
+            animation = tween(durationMillis = 1600, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "phase",
@@ -288,20 +350,31 @@ private fun WavyProgress(
         val midY = size.height / 2f
         val trackStroke = 5.dp.toPx()
         val activeStroke = 6.dp.toPx()
-        val wavelength = 44.dp.toPx()
-        val maxAmp = 5.dp.toPx() * amplitude
-        val progressX = (size.width * progress).coerceIn(0f, size.width)
+        val wavelength = 46.dp.toPx()
+        val maxAmp = 5.5.dp.toPx() * amplitude
+        val endPadding = 6.dp.toPx()
+        val usableWidth = (size.width - endPadding).coerceAtLeast(0f)
+        val progressX = (usableWidth * progress.coerceIn(0f, 1f)).coerceIn(0f, usableWidth)
 
         // Inactive track (straight).
-        drawLine(
-            color = trackColor,
-            start = Offset(progressX, midY),
-            end = Offset(size.width, midY),
-            strokeWidth = trackStroke,
-            cap = StrokeCap.Round,
+        if (progressX < usableWidth) {
+            drawLine(
+                color = trackColor,
+                start = Offset(progressX + 8.dp.toPx(), midY),
+                end = Offset(usableWidth, midY),
+                strokeWidth = trackStroke,
+                cap = StrokeCap.Round,
+            )
+        }
+
+        // Small stop indicator at track end (M3 progress affordance).
+        drawCircle(
+            color = stopColor,
+            radius = 2.5.dp.toPx(),
+            center = Offset(usableWidth, midY),
         )
 
-        // Active track (wavy when playing, straight when paused).
+        // Active track (wavy when playing, springs to straight when paused).
         if (progressX > 0f) {
             val path = Path()
             var x = 0f
@@ -322,7 +395,7 @@ private fun WavyProgress(
             )
         }
 
-        // Thumb
+        // Thumb / position indicator.
         drawCircle(
             color = thumbColor,
             radius = 6.dp.toPx(),
@@ -338,18 +411,18 @@ private fun TransportControls(
     onPrev: () -> Unit,
     onNext: () -> Unit,
     iconFont: FontFamily?,
+    iconFilledFont: FontFamily?,
 ) {
-    val colors = MaterialTheme.colorScheme
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SecondaryTransportButton(
             glyph = "skip_previous",
             fallback = "⏮",
             iconFont = iconFont,
-            contentDescription = "Previous",
+            iconFilledFont = iconFilledFont,
             onClick = onPrev,
         )
 
@@ -357,13 +430,14 @@ private fun TransportControls(
             isPlaying = isPlaying,
             onClick = onPlayPause,
             iconFont = iconFont,
+            iconFilledFont = iconFilledFont,
         )
 
         SecondaryTransportButton(
             glyph = "skip_next",
             fallback = "⏭",
             iconFont = iconFont,
-            contentDescription = "Next",
+            iconFilledFont = iconFilledFont,
             onClick = onNext,
         )
     }
@@ -374,12 +448,13 @@ private fun PlayPauseButton(
     isPlaying: Boolean,
     onClick: () -> Unit,
     iconFont: FontFamily?,
+    iconFilledFont: FontFamily?,
 ) {
     val colors = MaterialTheme.colorScheme
-    // Shape morphing: circle-like when playing, more squared when paused.
+    // Shape morphing: rounder when paused (play action), squarer when playing (pause action).
     // Spring gives a slight expressive overshoot/bounce.
     val corner by animateDpAsState(
-        targetValue = if (isPlaying) 22.dp else 36.dp,
+        targetValue = if (isPlaying) 24.dp else 40.dp,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMediumLow,
@@ -387,7 +462,7 @@ private fun PlayPauseButton(
         label = "playPauseCorner",
     )
     val containerSize by animateDpAsState(
-        targetValue = if (isPlaying) 84.dp else 92.dp,
+        targetValue = if (isPlaying) 88.dp else 96.dp,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMediumLow,
@@ -406,8 +481,9 @@ private fun PlayPauseButton(
             IconGlyph(
                 name = if (isPlaying) "pause" else "play_arrow",
                 iconFont = iconFont,
+                iconFilledFont = iconFilledFont,
                 fallback = if (isPlaying) "⏸" else "▶",
-                size = 36.dp,
+                size = 38.dp,
                 color = colors.onPrimaryContainer,
                 filled = true,
             )
@@ -420,13 +496,13 @@ private fun SecondaryTransportButton(
     glyph: String,
     fallback: String,
     iconFont: FontFamily?,
-    contentDescription: String,
+    iconFilledFont: FontFamily?,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
-        modifier = Modifier.size(56.dp),
+        modifier = Modifier.size(58.dp),
         shape = CircleShape,
         color = colors.surfaceContainerHighest,
         contentColor = colors.onSurface,
@@ -435,9 +511,11 @@ private fun SecondaryTransportButton(
             IconGlyph(
                 name = glyph,
                 iconFont = iconFont,
+                iconFilledFont = iconFilledFont,
                 fallback = fallback,
                 size = 26.dp,
                 color = colors.onSurface,
+                filled = false,
             )
         }
     }
@@ -448,25 +526,28 @@ private fun TrackRow(
     track: DemoTrack,
     selected: Boolean,
     iconFont: FontFamily?,
+    iconFilledFont: FontFamily?,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val bg = if (selected) colors.secondaryContainer else colors.surfaceContainer
-    val shape = RoundedCornerShape(24.dp) // pill/container feel for list item
+    val containerColor = if (selected) colors.secondaryContainer else colors.surfaceContainer
+    val contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface
+    val subColor = if (selected) colors.onSecondaryContainer.copy(alpha = 0.82f) else colors.onSurfaceVariant
+
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        color = bg,
-        shape = shape,
+        color = containerColor,
+        shape = RoundedCornerShape(28.dp),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Round cover (M3 expressive list selection cue from ref).
+            // Round cover (M3 expressive list selection cue).
             Surface(
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(52.dp),
                 shape = CircleShape,
                 color = if (selected) colors.primaryContainer else colors.surfaceContainerHighest,
             ) {
@@ -474,35 +555,37 @@ private fun TrackRow(
                     IconGlyph(
                         name = "music_note",
                         iconFont = iconFont,
+                        iconFilledFont = iconFilledFont,
                         fallback = "♪",
-                        size = 22.dp,
+                        size = 24.dp,
                         color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
                         filled = selected,
                     )
                 }
             }
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = track.title,
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     ),
-                    color = if (selected) colors.onSecondaryContainer else colors.onSurface,
+                    color = contentColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = track.artist,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (selected) colors.onSecondaryContainer.copy(alpha = 0.85f) else colors.onSurfaceVariant,
+                    color = subColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Text(
-                text = track.duration,
+                text = track.durationLabel,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                color = subColor,
+                maxLines = 1,
             )
         }
     }
@@ -512,6 +595,7 @@ private fun TrackRow(
 private fun IconGlyph(
     name: String,
     iconFont: FontFamily?,
+    iconFilledFont: FontFamily?,
     fallback: String,
     size: Dp,
     color: Color,
@@ -526,13 +610,12 @@ private fun IconGlyph(
         else -> null
     }
 
-    if (iconFont != null && codepoint != null) {
-        // Use Material Symbols Rounded font from assets/icons/m3.
-        // Note: variable axes (FILL) control is limited in this scaffold;
-        // filled/outline distinction is represented by state/context in UI.
+    val font = if (filled) (iconFilledFont ?: iconFont) else (iconFont ?: iconFilledFont)
+
+    if (font != null && codepoint != null) {
         Text(
             text = codepoint,
-            fontFamily = iconFont,
+            fontFamily = font,
             fontSize = (size.value * 0.72f).sp,
             color = color,
             lineHeight = (size.value * 0.72f).sp,
