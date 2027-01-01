@@ -4,6 +4,8 @@ A desktop music player for Windows and Linux, written in Python with PySide6
 and distributed as a single executable (no Python installation needed for end
 users).
 
+**Current version:** `1.2.2` (see `VERSION`).
+
 ## Features
 
 - **Local library** — add audio files, read tags and embedded cover art,
@@ -80,7 +82,9 @@ packaging/linux/install.sh    # install into ~/.local
 
 Or manually: `venv/bin/python -m PyInstaller PixelPlayer.spec --noconfirm`
 produces `dist/pixelplayer`. The install script copies the binary, icon and
-`.desktop` entry into `~/.local` (override with `PREFIX=/usr/local`).
+`.desktop` entry into `~/.local` (override with `PREFIX=/usr/local`). It also
+refreshes desktop/icon caches and clears the wofi drun cache when present, so
+the launcher entry updates immediately on Linux/Hyprland setups.
 
 ## Where data is stored
 
@@ -113,6 +117,38 @@ The player talks to SoundCloud's public `api-v2` endpoints. The client id is
 discovered at runtime and cached locally — no API key or account is required.
 SoundCloud may change these endpoints at any time, which can break search or
 playback until the client is updated.
+
+## Optional Rust core
+
+The SoundCloud client can offload its heavy part to a Rust extension
+(`pixel_core`): client id discovery, track search, transcoding resolution,
+HLS and Range-based downloads, cover art. It is optional — without the
+extension the pure Python implementation is used and behaviour is identical.
+
+Build it (requires a Rust toolchain, e.g. [rustup](https://rustup.rs)):
+
+```bash
+pip install maturin
+cd rust
+maturin develop --release
+```
+
+To force the Python backend (for debugging or comparison):
+
+```bash
+PIXEL_SC_BACKEND=python python main.py
+```
+
+If you build the executable while `pixel_core` is installed in the same
+environment, PyInstaller bundles it automatically. Tests: `cargo test` in
+`rust/`, and `python -m unittest discover -s tests -v` at the repository root
+(Rust integration tests are skipped when the extension is not built).
+
+## Contributing / workflow rules
+
+Repository workflow rules (commit-per-step, version bump per step, README
+updates, Linux/Hyprland desktop cache refresh, and Rust-core fallback
+requirements) are documented in `AGENTS.md` and `CONTRIBUTING.md`.
 
 ## Licensing
 
