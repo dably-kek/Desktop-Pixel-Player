@@ -655,8 +655,9 @@ class MainWindow(QMainWindow):
         Вызывается один раз — по таймеру после показа окна или лениво
         из действия пользователя через _ensure_playback().
         """
-        if self.player is not None:
+        if getattr(self, "_playback_inited", False):
             return
+        self._playback_inited = True
         try:
             self.audio = QAudioOutput()
             self.player = QMediaPlayer()
@@ -673,10 +674,11 @@ class MainWindow(QMainWindow):
             # работать, действия воспроизведения просто ничего не сделают.
             self.audio = None
             self.player = None
-            return
 
         # Системные медиа-контролы: Windows — SMTC, Linux — MPRIS.
-        # Ошибка интеграции не фатальна: плеер работает и без них.
+        # Регистрируем независимо от аудио-бэкенда: на Linux/Wayland
+        # медиа-клавиши наушников приходят через MPRIS, и плеер должен
+        # быть виден в системе даже до первого успешного play.
         self._smtc = None
         self._smtc_bridge = None
         try:
@@ -706,6 +708,15 @@ class MainWindow(QMainWindow):
                     self._smtc.set_volume_callback(
                         self._smtc_bridge.volumeRequested.emit
                     )
+                # Публикуем начальное состояние/громкость сразу после
+                # регистрации, чтобы playerctl/DE видели плеер корректно.
+                try:
+                    self._smtc.set_status(False)
+                    if hasattr(self._smtc, "set_volume"):
+                        self._smtc.set_volume(
+                            int(self.player_panel.vol_slider.value()) / 100.0)
+                except Exception:
+                    pass
         except Exception:
             self._smtc = None
             self._smtc_bridge = None
@@ -719,6 +730,8 @@ class MainWindow(QMainWindow):
         # QueuedConnection обязателен: сигнал приходит из потока хуков.
         # Если системная интеграция поднялась (SMTC/MPRIS) — pynput-хук не нужен:
         # клавиша отработает дважды (система + хук).
+        # На Wayland (Hyprland) pynput глобально не работает, поэтому
+        # основной путь — MPRIS; pynput оставляем только как X11-fallback.
         if self._smtc is None:
             self.media_keys = GlobalMediaKeys(self)
             qc = Qt.ConnectionType.QueuedConnection
@@ -1751,27 +1764,36 @@ class MainWindow(QMainWindow):
         self._sync_timeline(force=True)
 
     def _on_smtc_button(self, btn):
-        """Кнопки из системных медиа-контролов (Play/Pause/Next/Previous)."""
-        st = self.player.playbackState()
+        """Кнопки из системных медиа-контролов (Play/Pause/Next/Previous).
+
+        Вызывается из D-Bus/системного потока через queued-сигнал.
+        btn: 0 play, 1 pause, 2 toggle, 3 stop, 6 next, 7 prev, 8 raise.
+        """
+        # Поднимаем аудио-бэкенд лениво: команда могла прийти до первого play.
+        player = self._ensure_playback()
+        if btn == 8:    # Raise — не требует плеера
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+            return
+        if player is None:
+            return
+        st = player.playbackState()
+        playing = st == QMediaPlayer.PlaybackState.PlayingState
         if btn == 0:      # Play
-            if st != QMediaPlayer.PlaybackState.PlayingState \
-                    and not self.player.source().isEmpty():
+            if not playing:
                 self._toggle_play()
         elif btn == 1:    # Pause
-            if st == QMediaPlayer.PlaybackState.PlayingState:
-                self._toggle_play()
-        elif btn == 2:    # PlayPause (MPRIS — toggle)
+            if playing:
+                player.pause()
+        elif btn == 2:    # PlayPause (MPRIS — toggle / media key)
             self._toggle_play()
-        elif btn == 3:    # Stop (MPRIS)
-            self.player.stop()
+        elif btn == 3:    # Stop
+            player.stop()
         elif btn == 6:    # Next
             self._next()
         elif btn == 7:    # Previous
             self._prev()
-        elif btn == 8:    # Raise (MPRIS): показать окно
-            self.showNormal()
-            self.raise_()
-            self.activateWindow()
 
     def _smtc_set_meta(self, title, artist):
         """Метаданные трека в системные медиа-контролы."""
