@@ -6,8 +6,7 @@ from PySide6.QtWidgets import (
     QPushButton, QFileDialog, QFrame,
 )
 
-from utils import load_cover, std_icon
-from PySide6.QtWidgets import QStyle
+from utils import load_cover
 
 
 class CoverButton(QPushButton):

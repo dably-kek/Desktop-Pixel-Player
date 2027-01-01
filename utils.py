@@ -1,11 +1,80 @@
 from collections import OrderedDict
 import math
 import os
-from PySide6.QtCore import Qt, QRectF, QSize, QPointF
+import sys
+from PySide6.QtCore import Qt, QRectF, QPointF
 from PySide6.QtGui import (
-    QPixmap, QPainter, QPainterPath, QColor, QFont, QIcon, QPen, QPolygonF,
+    QPixmap, QPainter, QPainterPath, QColor, QFont, QFontDatabase, QIcon, QPen,
 )
-from PySide6.QtWidgets import QStyle
+
+
+# --- Material Symbols Rounded: единый источник всех иконок интерфейса ---
+# Шрифты лежат в assets/fonts и упаковываются в сборку PyInstaller через
+# PixelPlayer.spec. Обычный (outlined-rounded) стиль используется для кнопок,
+# filled — для крупных акцентных иконок (play/pause).
+_FONT_REGULAR = "MaterialSymbolsRounded-Regular.ttf"
+_FONT_FILLED = "MaterialSymbolsRounded_Filled-Regular.ttf"
+_font_families = {}
+_icon_cache = OrderedDict()
+_ICON_CACHE_MAX = 256
+
+
+def asset_path(*parts):
+    """Путь к файлу из assets/ — работает и из исходников, и из PyInstaller."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        packed = os.path.join(meipass, "assets", *parts)
+        if os.path.exists(packed):
+            return packed
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", *parts)
+
+
+def _font_family(filled=False):
+    """Зарегистрировать шрифт один раз и вернуть имя его семейства."""
+    key = bool(filled)
+    if key in _font_families:
+        return _font_families[key]
+    filename = _FONT_FILLED if key else _FONT_REGULAR
+    path = asset_path("fonts", filename)
+    font_id = QFontDatabase.addApplicationFont(path)
+    if font_id < 0:
+        raise RuntimeError(f"Не удалось загрузить шрифт иконок: {path}")
+    families = QFontDatabase.applicationFontFamilies(font_id)
+    if not families:
+        raise RuntimeError(f"В шрифте иконок нет семейства: {path}")
+    _font_families[key] = families[0]
+    return families[0]
+
+
+def material_pixmap(name, color="#E3E3E8", size=24, filled=False):
+    """Нарисовать глиф Material Symbols Rounded по имени-лигатуре."""
+    size = max(1, int(size))
+    font = QFont(_font_family(filled))
+    font.setPixelSize(size)
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    p.setFont(font)
+    p.setPen(QColor(color))
+    p.drawText(pm.rect(), Qt.AlignmentFlag.AlignCenter, name)
+    p.end()
+    return pm
+
+
+def material_icon(name, color="#E3E3E8", size=24, filled=False):
+    """QIcon с глифом Material Symbols Rounded (кэш по параметрам)."""
+    key = (name, str(color), int(size), bool(filled))
+    cached = _icon_cache.get(key)
+    if cached is not None:
+        _icon_cache.move_to_end(key)
+        return cached
+    icon = QIcon(material_pixmap(name, color, size, filled))
+    _icon_cache[key] = icon
+    _icon_cache.move_to_end(key)
+    while len(_icon_cache) > _ICON_CACHE_MAX:
+        _icon_cache.popitem(last=False)
+    return icon
 
 
 def round_pixmap(pix, radius):
@@ -36,13 +105,10 @@ def placeholder(size, radius=0):
         return cached
     pm = QPixmap(size, size)
     pm.fill(QColor("#2A2A33"))
+    note = material_pixmap("music_note", "#7A7A88", int(size * 0.32))
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
-    p.setPen(QColor("#7A7A88"))
-    f = QFont("Segoe UI")
-    f.setPixelSize(int(size * 0.42))
-    p.setFont(f)
-    p.drawText(pm.rect(), Qt.AlignmentFlag.AlignCenter, "\u266A")
+    p.drawPixmap((size - note.width()) // 2, (size - note.height()) // 2, note)
     p.end()
     if radius:
         pm = round_pixmap(pm, radius)
@@ -90,23 +156,6 @@ def load_cover(path, size, radius=0):
     return pm
 
 
-def tint_icon(pix, color):
-    out = QPixmap(pix.size())
-    out.fill(Qt.GlobalColor.transparent)
-    p = QPainter(out)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.drawPixmap(0, 0, pix)
-    p.setCompositionMode(QPainter.CompositionMode_SourceIn)
-    p.fillRect(out.rect(), QColor(color))
-    p.end()
-    return out
-
-
-def std_icon(widget, sp, size, color):
-    pix = widget.style().standardIcon(sp).pixmap(size, size)
-    return QIcon(tint_icon(pix, QColor(color)))
-
-
 def _canvas(size):
     pm = QPixmap(size, size)
     pm.fill(Qt.GlobalColor.transparent)
@@ -124,160 +173,46 @@ def _pen(color, w):
     return pen
 
 
+# Обертки сохранены для совместимости с существующими вызовами; все они
+# рисуются глифами Material Symbols Rounded через material_icon().
 def icon_shuffle(color="#E3E3E8", size=26):
-    """Две пересекающиеся стрелки — режим случайного воспроизведения."""
-    pm, p = _canvas(size)
-    s = size / 26.0
-    p.setPen(_pen(color, 2.4 * s))
-    path = QPainterPath()
-    path.moveTo(3 * s, 8 * s)
-    path.lineTo(9 * s, 8 * s)
-    path.lineTo(17 * s, 18 * s)
-    path.lineTo(23 * s, 18 * s)
-    p.drawPath(path)
-    path2 = QPainterPath()
-    path2.moveTo(3 * s, 18 * s)
-    path2.lineTo(9 * s, 18 * s)
-    path2.lineTo(17 * s, 8 * s)
-    path2.lineTo(23 * s, 8 * s)
-    p.drawPath(path2)
-    # наконечники справа
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(color))
-    p.drawPolygon(QPolygonF([QPointF(23 * s, 18 * s), QPointF(18 * s, 15 * s), QPointF(18 * s, 21 * s)]))
-    p.drawPolygon(QPolygonF([QPointF(23 * s, 8 * s), QPointF(18 * s, 5 * s), QPointF(18 * s, 11 * s)]))
-    p.end()
-    return QIcon(pm)
+    """shuffle — случайный порядок."""
+    return material_icon("shuffle", color, size)
 
 
 def icon_plus(color="#FFFFFF", size=18):
-    """Жирный плюс — добавить трек."""
-    pm, p = _canvas(size)
-    s = size / 18.0
-    p.setPen(_pen(color, 2.4 * s))
-    p.drawLine(QPointF(4 * s, 9 * s), QPointF(14 * s, 9 * s))
-    p.drawLine(QPointF(9 * s, 4 * s), QPointF(9 * s, 14 * s))
-    p.end()
-    return QIcon(pm)
+    """add — добавить трек."""
+    return material_icon("add", color, size)
 
 
 def icon_menu(color="#E3E3E8", size=24):
-    """Гамбургер — свернуть/развернуть боковую панель."""
-    pm, p = _canvas(size)
-    s = size / 24.0
-    p.setPen(_pen(color, 2.2 * s))
-    for y in (7, 12, 17):
-        p.drawLine(QPointF(5 * s, y * s), QPointF(19 * s, y * s))
-    p.end()
-    return QIcon(pm)
+    """menu — свернуть/развернуть боковую панель."""
+    return material_icon("menu", color, size)
+
+
+def icon_close(color="#E3E3E8", size=20):
+    """close — закрыть панель настроек."""
+    return material_icon("close", color, size)
 
 
 def icon_trash(color="#E3E3E8", size=22):
-    """Корзина — удалить трек."""
-    pm, p = _canvas(size)
-    s = size / 22.0
-    p.setPen(_pen(color, 1.9 * s))
-    # крышка
-    p.drawLine(QPointF(4 * s, 6 * s), QPointF(18 * s, 6 * s))
-    p.drawLine(QPointF(8.5 * s, 6 * s), QPointF(8.5 * s, 4 * s))
-    p.drawLine(QPointF(13.5 * s, 6 * s), QPointF(13.5 * s, 4 * s))
-    p.drawLine(QPointF(7 * s, 4 * s), QPointF(15 * s, 4 * s))
-    # корпус
-    path = QPainterPath()
-    path.moveTo(5.5 * s, 6 * s)
-    path.lineTo(6.6 * s, 18.5 * s)
-    path.lineTo(15.4 * s, 18.5 * s)
-    path.lineTo(16.5 * s, 6 * s)
-    p.drawPath(path)
-    # рёбра
-    p.drawLine(QPointF(9 * s, 9 * s), QPointF(9.4 * s, 15.5 * s))
-    p.drawLine(QPointF(13 * s, 9 * s), QPointF(12.6 * s, 15.5 * s))
-    p.end()
-    return QIcon(pm)
+    """delete — удалить трек."""
+    return material_icon("delete", color, size)
 
 
 def icon_gear(color="#E3E3E8", size=22):
-    """Настоящая шестерёнка — настройки."""
-    pm, p = _canvas(size)
-    s = size / 22.0
-    cx = cy = 11 * s
-    r_body = 6.4 * s      # тело шестерёнки
-    r_out = 9.0 * s       # зубцы
-    r_hole = 2.8 * s      # дырка по центру
-    teeth = 8
-
-    step = 2 * math.pi / teeth
-    half = step * 0.20    # половина ширины зубца по углу
-    g = step * 0.09       # зазор
-
-    pts = []
-    for i in range(teeth):
-        a = i * step
-        # зубец (снаружи)
-        pts.append((cx + math.cos(a - half) * r_out, cy + math.sin(a - half) * r_out))
-        pts.append((cx + math.cos(a + half) * r_out, cy + math.sin(a + half) * r_out))
-        # тело между зубцами
-        pts.append((cx + math.cos(a + half + g) * r_body,
-                    cy + math.sin(a + half + g) * r_body))
-        pts.append((cx + math.cos(a + step - half - g) * r_body,
-                    cy + math.sin(a + step - half - g) * r_body))
-
-    path = QPainterPath()
-    path.setFillRule(Qt.FillRule.OddEvenFill)
-    path.addPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
-    path.closeSubpath()
-    path.addEllipse(QPointF(cx, cy), r_hole, r_hole)
-
-    p.setPen(_pen(color, 1.3 * s))
-    p.setBrush(QColor(color))
-    p.drawPath(path)
-    p.end()
-    return QIcon(pm)
+    """settings — настройки."""
+    return material_icon("settings", color, size)
 
 
 def icon_speaker(color="#E3E3E8", size=20):
-    """Динамик — громкость."""
-    pm, p = _canvas(size)
-    s = size / 20.0
-    p.setPen(_pen(color, 1.8 * s))
-    p.setBrush(QColor(color))
-    path = QPainterPath()
-    path.moveTo(4 * s, 8 * s)
-    path.lineTo(7 * s, 8 * s)
-    path.lineTo(11 * s, 4.5 * s)
-    path.lineTo(11 * s, 15.5 * s)
-    path.lineTo(7 * s, 12 * s)
-    path.lineTo(4 * s, 12 * s)
-    path.closeSubpath()
-    p.drawPath(path)
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawArc(QRectF(11.5 * s, 6 * s, 6 * s, 8 * s), -60 * 16, 120 * 16)
-    p.drawArc(QRectF(13 * s, 7.8 * s, 6 * s, 4.4 * s), -70 * 16, 140 * 16)
-    p.end()
-    return QIcon(pm)
+    """volume_up — громкость."""
+    return material_icon("volume_up", color, size)
 
 
 def icon_speaker_muted(color="#E3E3E8", size=20):
-    """Динамик с крестиком — звук выключен."""
-    pm, p = _canvas(size)
-    s = size / 20.0
-    p.setPen(_pen(color, 1.8 * s))
-    p.setBrush(QColor(color))
-    path = QPainterPath()
-    path.moveTo(4 * s, 8 * s)
-    path.lineTo(7 * s, 8 * s)
-    path.lineTo(11 * s, 4.5 * s)
-    path.lineTo(11 * s, 15.5 * s)
-    path.lineTo(7 * s, 12 * s)
-    path.lineTo(4 * s, 12 * s)
-    path.closeSubpath()
-    p.drawPath(path)
-    # крестик вместо волн
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawLine(QPointF(14 * s, 7.5 * s), QPointF(19 * s, 12.5 * s))
-    p.drawLine(QPointF(19 * s, 7.5 * s), QPointF(14 * s, 12.5 * s))
-    p.end()
-    return QIcon(pm)
+    """volume_off — звук выключен."""
+    return material_icon("volume_off", color, size)
 
 
 def pixel_icon(size=256):

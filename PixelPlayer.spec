@@ -93,11 +93,19 @@ if HAS_PIXEL_CORE:
 else:
     print("[spec] pixel_core not found: building with Python fallback only")
 
+# Шрифт иконок Material Symbols Rounded: упаковывается в бандл, чтобы
+# все иконки работали без установленных системных шрифтов.
+FONT_DATAS = [
+    ('assets/fonts/MaterialSymbolsRounded-Regular.ttf', 'assets/fonts'),
+    ('assets/fonts/MaterialSymbolsRounded_Filled-Regular.ttf', 'assets/fonts'),
+    ('assets/fonts/LICENSE.txt', 'assets/fonts'),
+]
+
 a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=FONT_DATAS,
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

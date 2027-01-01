@@ -17,13 +17,13 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
     QLabel, QPushButton, QSlider, QListWidget, QListWidgetItem,
-    QFrame, QFileDialog, QMessageBox, QStyle, QDialog,
+    QFrame, QFileDialog, QMessageBox, QDialog,
     QMenu, QSizePolicy, QLineEdit, QCheckBox,
 )
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 
 from utils import (
-    load_cover, std_icon, fmt_time, placeholder,
+    load_cover, material_icon, fmt_time, placeholder,
     icon_shuffle, icon_menu, icon_trash, icon_gear, icon_speaker,
     icon_speaker_muted, pixel_icon, icon_plus,
 )
@@ -263,7 +263,7 @@ class PlayerPanel(QFrame):
         self.shuffle_btn.setToolTip("Случайный порядок (shuffle)")
         self._shuffle_on = False
 
-        self.prev_btn = self._ctrl_btn(QStyle.StandardPixmap.SP_MediaSkipBackward)
+        self.prev_btn = self._ctrl_btn("skip_previous")
         self.prev_btn.setToolTip("Предыдущий трек")
 
         self.play_btn = QPushButton()
@@ -273,14 +273,14 @@ class PlayerPanel(QFrame):
         self.play_btn.setToolTip("Играть")
         self._set_play_icon(False)
 
-        self.next_btn = self._ctrl_btn(QStyle.StandardPixmap.SP_MediaSkipForward)
+        self.next_btn = self._ctrl_btn("skip_next")
         self.next_btn.setToolTip("Следующий трек")
 
         self.repeat_btn = QPushButton()
         self.repeat_btn.setObjectName("IconButton")
         self.repeat_btn.setFixedSize(52, 52)
         self.repeat_btn.setIcon(
-            std_icon(self, QStyle.StandardPixmap.SP_BrowserReload, 26, COLORS["text_secondary"])
+            material_icon("repeat", COLORS["text_secondary"], 26)
         )
         self.repeat_btn.setIconSize(QSize(26, 26))
         self.repeat_btn.setToolTip("Повторять список с начала")
@@ -319,17 +319,17 @@ class PlayerPanel(QFrame):
         vol.addStretch(1)
         vbox.addLayout(vol)
 
-    def _ctrl_btn(self, sp):
+    def _ctrl_btn(self, name):
         b = QPushButton()
         b.setObjectName("IconButton")
         b.setFixedSize(56, 56)
-        b.setIcon(std_icon(self, sp, 28, COLORS["text"]))
+        b.setIcon(material_icon(name, COLORS["text"], 28))
         b.setIconSize(QSize(28, 28))
         return b
 
     def _set_play_icon(self, playing):
-        sp = QStyle.StandardPixmap.SP_MediaPause if playing else QStyle.StandardPixmap.SP_MediaPlay
-        self.play_btn.setIcon(std_icon(self, sp, 36, COLORS["primary"]))
+        name = "pause" if playing else "play_arrow"
+        self.play_btn.setIcon(material_icon(name, COLORS["primary"], 36, filled=True))
         self.play_btn.setToolTip("Пауза" if playing else "Играть")
 
     def set_playing(self, playing):
@@ -366,9 +366,7 @@ class PlayerPanel(QFrame):
         else:
             self.repeat_btn.setObjectName("IconButton")
             color = COLORS["text_secondary"]
-        self.repeat_btn.setIcon(
-            std_icon(self, QStyle.StandardPixmap.SP_BrowserReload, 26, color)
-        )
+        self.repeat_btn.setIcon(material_icon("repeat", color, 26))
         self.repeat_btn.style().unpolish(self.repeat_btn)
         self.repeat_btn.style().polish(self.repeat_btn)
 

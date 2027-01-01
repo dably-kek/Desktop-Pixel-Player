@@ -1,4 +1,4 @@
-from PySide6.QtCore import Qt, QTimer, QEvent, QPoint
+from PySide6.QtCore import Qt, QTimer, QEvent, QPoint, QSize
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QDialog, QWidget, QFrame, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
 )
 
 from theme import ACCENTS, COLORS, set_accent, refresh_app, on_color_for
-from utils import icon_menu
+from utils import icon_close
 
 PANEL_W = 400
 
@@ -58,9 +58,11 @@ class SettingsDrawer(QDialog):
         title.setObjectName("HeadingLabel")
         head.addWidget(title)
         head.addStretch(1)
-        close_btn = QPushButton("\u2715")
+        close_btn = QPushButton()
         close_btn.setObjectName("IconButton")
         close_btn.setFixedSize(36, 36)
+        close_btn.setIcon(icon_close(COLORS["text"], 22))
+        close_btn.setIconSize(QSize(22, 22))
         close_btn.setToolTip("Закрыть настройки")
         close_btn.clicked.connect(self.close_drawer)
         head.addWidget(close_btn)

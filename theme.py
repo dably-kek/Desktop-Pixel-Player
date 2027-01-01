@@ -2,8 +2,10 @@ import os
 import tempfile
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QPixmap
 from PySide6.QtWidgets import QProxyStyle, QStyle
+
+from utils import material_pixmap
 
 # Material Design 3 — dark
 COLORS = {
@@ -123,24 +125,11 @@ def check_png(stroke):
     видно, что опция включена. PNG рисуется один раз и переиспользуется.
     """
     folder = os.path.join(tempfile.gettempdir(), "pixel_player_icons")
-    path = os.path.join(folder, f"check_{stroke.lstrip('#')}.png")
+    # суффикс m3 — чтобы старый кэш рисованной галочки не перекрывал новую
+    path = os.path.join(folder, f"check_m3_{stroke.lstrip('#')}.png")
     if not os.path.exists(path):
         os.makedirs(folder, exist_ok=True)
-        pm = QPixmap(20, 20)
-        pm.fill(Qt.GlobalColor.transparent)
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        pen = QPen(QColor(stroke))
-        pen.setWidthF(2.6)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        p.setPen(pen)
-        path_pm = QPainterPath()
-        path_pm.moveTo(4.5, 10.5)
-        path_pm.lineTo(8.5, 14.5)
-        path_pm.lineTo(15.5, 6.0)
-        p.drawPath(path_pm)
-        p.end()
+        pm = material_pixmap("check", stroke, 20)
         pm.save(path)
     return path.replace("\\", "/")
 
