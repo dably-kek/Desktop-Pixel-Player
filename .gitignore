@@ -30,3 +30,7 @@ desktop.ini
 
 # Mobile prototype (не входит в этот репозиторий)
 mobile/
+
+# Large asset archives (extracted assets are tracked as needed)
+assets/fonts/*.zip
+assets/icons/*.zip

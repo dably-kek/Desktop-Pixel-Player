@@ -4,7 +4,7 @@ A desktop music player for Windows and Linux, written in Python with PySide6
 and distributed as a single executable (no Python installation needed for end
 users).
 
-**Current version:** `1.3.4` (see `VERSION`).
+**Current version:** `1.3.5` (see `VERSION`).
 
 ## Features
 
@@ -93,6 +93,16 @@ produces `dist/pixelplayer`. The install script copies the binary, icon and
 `.desktop` entry into `~/.local` (override with `PREFIX=/usr/local`). It also
 refreshes desktop/icon caches and clears wofi/rofi drun caches when present, so
 the launcher entry updates immediately on Linux/Hyprland setups.
+
+### Design assets (Material 3 Expressive)
+
+UI design rules live in `docs/design/M3_EXPRESSIVE_GUIDE.md` (read it before any UI changes).
+The guide references `docs/design/refs/` screenshots and the bundled asset paths:
+
+- `assets/fonts/` — Google Sans Flex (variable + static variants).
+- `assets/icons/m3/` — Material Symbols Rounded (variable font).
+
+`PixelPlayer.spec` bundles these asset directories when present, so PyInstaller builds include the M3 fonts/icons. Linux packaging (`packaging/linux/build.sh` + `install.sh`) uses the built binary, which carries bundled assets.
 
 ## Where data is stored
 

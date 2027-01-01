@@ -22,6 +22,8 @@ if [ "${PIXEL_BUILD_RUST_CORE:-1}" != "0" ]; then
     fi
 fi
 
+# PixelPlayer.spec бандлит assets/fonts/ и assets/icons/m3/ (если есть) —
+# отдельное копирование ассетов в dist/linux не требуется для onefile.
 "$VENV/bin/python" -m PyInstaller PixelPlayer.spec --noconfirm --clean
 
 OUT="dist/linux"

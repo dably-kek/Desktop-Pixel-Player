@@ -95,17 +95,28 @@ else:
 
 # Шрифт иконок Material Symbols Rounded: упаковывается в бандл, чтобы
 # все иконки работали без установленных системных шрифтов.
-FONT_DATAS = [
+DATAS = [
     ('assets/fonts/MaterialSymbolsRounded-Regular.ttf', 'assets/fonts'),
     ('assets/fonts/MaterialSymbolsRounded_Filled-Regular.ttf', 'assets/fonts'),
     ('assets/fonts/LICENSE.txt', 'assets/fonts'),
 ]
 
+# Ассеты UI (M3): шрифты и иконки. Бандлим только нужные каталоги,
+# чтобы не тащить огромные zip-архивы из assets/.
+for _src, _dest in [
+    ("assets/fonts/Google_Sans_Flex", "assets/fonts/Google_Sans_Flex"),
+    ("assets/icons/m3", "assets/icons/m3"),
+]:
+    if os.path.exists(_src):
+        DATAS.append((_src, _dest))
+    else:
+        print(f"[spec] asset dir missing, skipping: {_src}")
+
 a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=FONT_DATAS,
+    datas=DATAS,
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
