@@ -2,10 +2,10 @@ import os
 import tempfile
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QPixmap
+from PySide6.QtGui import QColor, QFont, QPixmap
 from PySide6.QtWidgets import QProxyStyle, QStyle
 
-from utils import asset_path, material_pixmap
+from utils import material_pixmap
 
 # Material Design 3 — dark
 COLORS = {
@@ -134,30 +134,6 @@ def check_png(stroke):
     return path.replace("\\", "/")
 
 
-APP_FONT_FAMILY = "Roboto Slab"
-_APP_FONT_FILES = (
-    "RobotoSlab-Thin.ttf",
-    "RobotoSlab-ExtraLight.ttf",
-    "RobotoSlab-Light.ttf",
-    "RobotoSlab-Regular.ttf",
-    "RobotoSlab-Medium.ttf",
-    "RobotoSlab-SemiBold.ttf",
-    "RobotoSlab-Bold.ttf",
-    "RobotoSlab-ExtraBold.ttf",
-    "RobotoSlab-Black.ttf",
-)
-
-
-def load_app_fonts():
-    """Регистрирует Roboto Slab из assets/fonts (для кириллицы/UI)."""
-    loaded = False
-    for name in _APP_FONT_FILES:
-        path = asset_path("fonts", name)
-        if os.path.exists(path) and QFontDatabase.addApplicationFont(path) >= 0:
-            loaded = True
-    return loaded
-
-
 def build_qss():
     c = COLORS
     check = check_png(c["on_primary"])
@@ -166,7 +142,7 @@ def build_qss():
 QWidget {{
     background: {c['bg']};
     color: {c['text']};
-    font-family: "{APP_FONT_FAMILY}", "Segoe UI", Roboto, sans-serif;
+    font-family: "Segoe UI", Roboto, sans-serif;
     font-size: 14px;
 }}
 
@@ -347,11 +323,10 @@ QMessageBox QPushButton[text="Сохранить"]:pressed {{
 
 
 def apply_theme(app):
-    # Roboto Slab бандлится в assets/fonts (основной шрифт для кириллицы/UI).
-    # На системах без бандла — fallback на Segoe UI / Noto Sans / DejaVu Sans.
-    load_app_fonts()
+    # Segoe UI есть только на Windows — на Linux Qt подхватит первый
+    # существующий из запасных (Noto Sans / DejaVu Sans).
     font = QFont()
-    font.setFamilies([APP_FONT_FAMILY, "Segoe UI", "Noto Sans", "DejaVu Sans", "sans-serif"])
+    font.setFamilies(["Segoe UI", "Noto Sans", "DejaVu Sans", "sans-serif"])
     font.setPointSize(10)
     app.setFont(font)
     app.setStyle(LongToolTipDelay())
