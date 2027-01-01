@@ -4,13 +4,15 @@ A desktop music player for Windows and Linux, written in Python with PySide6
 and distributed as a single executable (no Python installation needed for end
 users).
 
-**Current version:** `1.4.4` (see `VERSION`).
+**Current version:** `1.4.5` (see `VERSION`).
 
 > **Migration status (2027-01-01):** the PySide6 desktop line is archived at
 > `pyside6-v1.4.0-archive` / `archive/pyside6-v1.4.0` (commit `9787973`,
 > `v1.4.0` baseline). Active `main` keeps the legacy PySide6 app working while
-> Kotlin/Compose migration foundation is prepared in `kotlin/` (see
-> `docs/adr/0001-kotlin-migration-and-rust-core.md`).
+> Kotlin/Compose migration is prepared in `kotlin/` (see
+> `docs/adr/0001-kotlin-migration-and-rust-core.md`). Kotlin Step 1 adds a
+> Gradle-wrapper-ready scaffold and a first Compose Desktop M3 Expressive
+> preview window (no playback/SoundCloud logic yet).
 
 ## Features
 

@@ -23,9 +23,9 @@ compose.desktop {
 
         nativeDistributions {
             // Packaging is intentionally deferred until feature parity.
-            targetFormats()
+            // targetFormats(...) will be configured when release packaging is wired.
             packageName = "PixelPlayer"
-            packageVersion = version
+            packageVersion = version.toString()
         }
     }
 }

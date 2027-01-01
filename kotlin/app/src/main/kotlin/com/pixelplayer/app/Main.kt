@@ -1,56 +1,35 @@
 package com.pixelplayer.app
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
 
 /**
- * Minimal Compose Desktop scaffold for the Kotlin migration.
+ * Step 1 Kotlin migration entry point.
  *
- * This is intentionally not feature-complete. It exists to provide an isolated,
- * reviewable starting point for the M3 Expressive Kotlin UI while the legacy
- * PySide6 app remains the working product.
+ * Shows a real M3 Expressive frame (tonal surfaces, typography hierarchy,
+ * wavy progress, shape-morphing play/pause) without playback/SoundCloud logic.
  */
 fun main() = application {
-    Window(onCloseRequest = ::exitApplication, title = "Pixel Player (Kotlin scaffold)") {
-        PixelPlayerScaffold()
-    }
-}
-
-@Composable
-private fun PixelPlayerScaffold() {
-    MaterialTheme(colorScheme = darkColorScheme()) {
-        Surface(modifier = Modifier.fillMaxSize()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-                horizontalAlignment = Alignment.CenterHorizontally,
+    val assets = remember { loadPixelAssets() }
+    Window(
+        onCloseRequest = ::exitApplication,
+        title = "Pixel Player (Kotlin M3 preview)",
+        state = rememberWindowState(size = DpSize(1280.dp, 800.dp)),
+    ) {
+        PixelPlayerTheme(assets = assets) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.surface,
             ) {
-                Text(
-                    text = "Pixel Player",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = "Kotlin/Compose migration scaffold (M3 foundation pending)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                PlayerScreen(assets = assets, modifier = Modifier.fillMaxSize())
             }
         }
     }
