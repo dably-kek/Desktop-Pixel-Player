@@ -17,6 +17,9 @@ fi
 install -Dm755 "$SRC/pixelplayer" "$PREFIX/bin/pixelplayer"
 install -Dm644 assets/pixel_player.png "$ICON_DIR/pixelplayer.png"
 install -Dm644 packaging/linux/pixelplayer.desktop "$APP_DIR/pixelplayer.desktop"
+# Прописываем абсолютный путь к бинарнику: в сессиях, где ~/.local/bin не в PATH
+# (часто Hyprland/rofi/drun), запись `Exec=pixelplayer` не запускается.
+sed -i "s|^Exec=pixelplayer|Exec=$PREFIX/bin/pixelplayer|" "$APP_DIR/pixelplayer.desktop"
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true

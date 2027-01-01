@@ -4,7 +4,7 @@ A desktop music player for Windows and Linux, written in Python with PySide6
 and distributed as a single executable (no Python installation needed for end
 users).
 
-**Current version:** `1.3.0` (see `VERSION`).
+**Current version:** `1.3.1` (see `VERSION`).
 
 ## Features
 
