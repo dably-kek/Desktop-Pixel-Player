@@ -93,12 +93,22 @@ if HAS_PIXEL_CORE:
 else:
     print("[spec] pixel_core not found: building with Python fallback only")
 
-# Шрифт иконок Material Symbols Rounded: упаковывается в бандл, чтобы
-# все иконки работали без установленных системных шрифтов.
+# Шрифты: Material Symbols Rounded (иконки) и Roboto Slab (UI/кириллица).
+# Упаковываются в бандл, чтобы работали без системных шрифтов.
 FONT_DATAS = [
     ('assets/fonts/MaterialSymbolsRounded-Regular.ttf', 'assets/fonts'),
     ('assets/fonts/MaterialSymbolsRounded_Filled-Regular.ttf', 'assets/fonts'),
     ('assets/fonts/LICENSE.txt', 'assets/fonts'),
+    ('assets/fonts/RobotoSlab-Thin.ttf', 'assets/fonts'),
+    ('assets/fonts/RobotoSlab-ExtraLight.ttf', 'assets/fonts'),
+    ('assets/fonts/RobotoSlab-Light.ttf', 'assets/fonts'),
+    ('assets/fonts/RobotoSlab-Regular.ttf', 'assets/fonts'),
+    ('assets/fonts/RobotoSlab-Medium.ttf', 'assets/fonts'),
+    ('assets/fonts/RobotoSlab-SemiBold.ttf', 'assets/fonts'),
+    ('assets/fonts/RobotoSlab-Bold.ttf', 'assets/fonts'),
+    ('assets/fonts/RobotoSlab-ExtraBold.ttf', 'assets/fonts'),
+    ('assets/fonts/RobotoSlab-Black.ttf', 'assets/fonts'),
+    ('assets/fonts/LICENSE.RobotoSlab.txt', 'assets/fonts'),
 ]
 
 a = Analysis(
