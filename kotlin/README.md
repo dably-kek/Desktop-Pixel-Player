@@ -12,6 +12,9 @@ application at repository root.
   wavy progress spring flattening, play/pause shape morph, pill track selection).
 - **Step 3 (2027-01-02, v1.4.8):** visual audit pass on `Theme.kt` and `PlayerScreen.kt`
   (no playback/SoundCloud logic added).
+- **Step 4 (2027-01-02, v1.4.9):** safe Rust C ABI bridge adapter in Kotlin
+  (`NativeCoreBridge` via JNA + `FallbackCoreBridge`) with explicit path/env
+  loading and fallback mode; no PlayerScreen/network/playback wiring.
 - Target stack: Kotlin/JVM + Compose Multiplatform Desktop (Material 3).
 - Baseline for migration decisions: `docs/adr/0001-kotlin-migration-and-rust-core.md`.
 - PySide6 archive baseline: tag `pyside6-v1.4.0-archive` / branch `archive/pyside6-v1.4.0` (commit `9787973`).
@@ -49,7 +52,8 @@ application at repository root.
 - Font/icon assets are loaded from `../assets/fonts/Google_Sans_Flex/` and
   `../assets/icons/m3/` with safe fallback (window must not crash if missing).
 - No packaging/release wiring yet.
-- No Rust FFI wiring yet (Rust core remains optional and Python/PyO3 contract stays intact in `../rust`).
+- Rust C ABI bridge is available as an optional Kotlin-side adapter (`ffi_c`), but
+  not wired into the preview UI yet. Python/PyO3 contract remains intact in `../rust`.
 
 ## Bootstrap / smoke checks
 
@@ -73,6 +77,58 @@ gradle wrapper
 **Toolchain note (local check):** on the current machine Gradle runs with JDK 21
 (`JAVA_HOME=/usr/lib/jvm/java-21-openjdk`) because the system default JDK 27 breaks
 Gradle/Kotlin script compilation for this Gradle version. Use JDK 17/21 for builds.
+
+## Rust C ABI bridge (Step 4)
+
+The Kotlin app can use the Rust core through the C ABI exported by
+`../rust/src/ffi_c.rs` (`--features ffi_c`, no PyO3). The bridge is optional and
+safe to load:
+
+- `com.pixelplayer.core.CoreBridge` — Kotlin contract (scan/search/resolve/cache-path APIs).
+- `com.pixelplayer.core.NativeCoreBridge` — JNA-backed implementation; loads
+  `pixel_core`, owns the opaque native handle, maps C error codes to
+  `CoreException`, and frees native strings/handle (`Closeable`, idempotent close).
+- `com.pixelplayer.core.FallbackCoreBridge` — no native calls; optional lookups
+  return `null`, core-required operations fail with `CoreErrorCode.UNAVAILABLE`.
+- `com.pixelplayer.core.CoreBridgeFactory` — selects native or fallback.
+
+### Build native library (ffi_c)
+
+```bash
+# from repo root
+cd rust
+CARGO_TARGET_DIR=/tmp/opencode/cargo-target cargo build --no-default-features --features ffi_c --release
+```
+
+Expected artifact names:
+- Linux: `libpixel_core.so`
+- Windows: `pixel_core.dll`
+- macOS: `libpixel_core.dylib`
+
+### Library loading / env vars
+
+`CoreBridgeFactory.create()` / `NativeCoreBridge.load()` resolve the library in this order:
+
+1. Explicit path argument (`explicitLibPath`).
+2. `PIXEL_CORE_LIB_PATH` — full path to the library file.
+3. `PIXEL_CORE_LIB_DIR` — directory containing the platform library name.
+4. Standard probe locations (if present): `rust/target/{release,debug}/`, `target/{release,debug}/`, `kotlin/native/` relative to the working dir; common Linux dirs (`/usr/local/lib`, `/usr/lib`).
+5. JNA system lookup by name (`pixel_core`, uses `java.library.path` / OS loader paths).
+
+Fallback behavior:
+- `PIXEL_SC_BACKEND=python` (or `fallback`) forces `FallbackCoreBridge`.
+- Any load/create failure returns `FallbackCoreBridge` with a diagnostic reason (UI must not crash).
+- After `close()`, bridge methods fail with `UNAVAILABLE` (no use-after-free / no double-destroy).
+
+### Kotlin checks
+
+```bash
+cd kotlin
+JAVA_HOME=/usr/lib/jvm/java-21-openjdk ./gradlew --console=plain :app:classes :app:test
+```
+
+The native smoke test is optional: it runs only when a built `pixel_core` library
+is found; otherwise it is skipped.
 
 ## Asset reuse
 

@@ -4,7 +4,7 @@ A desktop music player for Windows and Linux, written in Python with PySide6
 and distributed as a single executable (no Python installation needed for end
 users).
 
-**Current version:** `1.4.8` (see `VERSION`).
+**Current version:** `1.4.9` (see `VERSION`).
 
 > **Migration status (2027-01-01):** the PySide6 desktop line is archived at
 > `pyside6-v1.4.0-archive` / `archive/pyside6-v1.4.0` (commit `9787973`,
@@ -21,6 +21,10 @@ users).
 > tonal ladder, fixed 104dp play/pause morph radius tween, even transport
 > spacing, recalibrated wavy progress/thumb geometry, 3-slot timecode/meta row,
 > and library row sizing/shape polish) with no playback/SoundCloud logic.
+> Step 4 adds a safe Kotlin adapter over the Rust C ABI (`pixel_core` `ffi_c`):
+> JNA-based `NativeCoreBridge` with explicit path/env loading and
+> `FallbackCoreBridge` when the native library is unavailable (`PIXEL_SC_BACKEND`
+> / missing `.so/.dll/.dylib`), without wiring PlayerScreen to network/playback.
 
 ## Features
 
@@ -188,10 +192,9 @@ extension the pure Python implementation is used and behaviour is identical.
 
 As of `1.4.7`, the Rust code is split into a pure domain `core` (no PyO3),
 a thin PyO3 adapter (`ffi_py`, preserves the existing Python contract), and an
-isolated C ABI carcass (`ffi_c`, feature-gated) for future Kotlin/JNI/JNA
-integration. The C ABI draft defines explicit ownership (`*_string_free` /
-handle destroy), error codes, and panic-catching at the boundary
-(see `rust/README.md`).
+isolated C ABI surface (`ffi_c`, feature-gated) for Kotlin/JNI/JNA integration.
+The C ABI defines explicit ownership (`*_string_free` / handle destroy), error
+codes, and panic-catching at the boundary (see `rust/README.md`).
 
 Build it (requires a Rust toolchain, e.g. [rustup](https://rustup.rs)):
 
@@ -213,6 +216,35 @@ environment, PyInstaller bundles it automatically. Tests: `cargo test` in
 (core + C ABI contract checks), and `python -m unittest discover -s tests -v`
 at the repository root (Rust integration tests are skipped when the extension
 is not built).
+
+### Kotlin C ABI bridge (experimental)
+
+The Kotlin preview (`kotlin/`) has a safe bridge over the same Rust core via
+`ffi_c` (JNA, no JNI glue). It is intentionally **not** wired into
+`PlayerScreen.kt` and does not add network/playback logic.
+
+Build the native library for Kotlin/JNA (no PyO3):
+
+```bash
+cd rust
+CARGO_TARGET_DIR=/tmp/opencode/cargo-target cargo build --no-default-features --features ffi_c --release
+# produces target/release/libpixel_core.so (Linux), pixel_core.dll (Windows), libpixel_core.dylib (macOS)
+```
+
+Runtime loading/fallback behavior (Kotlin side):
+
+- `PIXEL_SC_BACKEND=python` (or `fallback`) forces `FallbackCoreBridge`.
+- `PIXEL_CORE_LIB_PATH=/abs/path/to/libpixel_core.so` loads an explicit library file.
+- `PIXEL_CORE_LIB_DIR=/abs/path/to/dir` probes platform library names in that directory.
+- Otherwise the loader probes standard dev/release locations (`rust/target/{release,debug}`, `kotlin/native/`, common Linux lib dirs) and then falls back to JNA system lookup (`pixel_core`).
+- If the library cannot be loaded, `CoreBridgeFactory.create()` returns `FallbackCoreBridge` (safe no-op/unavailable behavior) instead of crashing the UI.
+
+Kotlin smoke/tests:
+
+```bash
+cd kotlin
+JAVA_HOME=/usr/lib/jvm/java-21-openjdk ./gradlew --console=plain :app:classes :app:test
+```
 
 ## Release (maintainers)
 
