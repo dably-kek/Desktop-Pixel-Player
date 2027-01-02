@@ -44,6 +44,13 @@ application at repository root.
   JavaSound -> Noop); `mpv|auto` (по умолчанию) -> mpv, иначе ffmpeg/ffplay, иначе
   JavaSound -> Noop. Позиция/статус/ошибки процессов пробрасываются в UI, дочерние
   процессы завершаются при `stop()/pause()/seek()/close()` без зомби.
+- **Step 10 (2027-01-02, v1.5.4):** hardening `FfmpegAudioPlayer` для Arch/PipeWire:
+  `pw-cat` получает raw PCM с явными `--raw --rate/--channels/--format` (s16le,
+  44.1kHz, stereo), stderr ffmpeg/pw-cat/ffplay отделён от аудио-пайпа и попадает в
+  диагностику `PlaybackState.message`. Добавлены таймауты открытия/чтения потока;
+  при зависании/ошибке пайпа ffmpeg -> pw-cat выполняется автоматический fallback
+  на `ffplay` (`-nodisp -autoexit -loglevel error`). `stop()/pause()/seek()/close()`
+  и переключение треков завершают дочерние процессы (включая потомков) без зомби.
 - Target stack: Kotlin/JVM + Compose Multiplatform Desktop (Material 3).
 - Baseline for migration decisions: `docs/adr/0001-kotlin-migration-and-rust-core.md`.
 - PySide6 archive baseline: tag `pyside6-v1.4.0-archive` / branch `archive/pyside6-v1.4.0` (commit `9787973`).
@@ -63,7 +70,9 @@ application at repository root.
   UI messages while keeping demo tracks available.
 - Audio playback layer (`app/audio/`): `AudioPlayer` interface + `PlaybackState`,
   `MpvAudioPlayer` (external `mpv` process over IPC Unix socket), `FfmpegAudioPlayer`
-  (managed `ffmpeg`+`pw-cat` pipe or `ffplay` process fallback for local/remote/HLS),
+  (managed `ffmpeg`+`pw-cat --raw` pipe with explicit s16le/44.1kHz/stereo PCM,
+  startup/read timeouts, separated stderr diagnostics, and automatic `ffplay`
+  fallback on pipe stall/error; or direct `ffplay` mode) for local/remote/HLS,
   `JavaSoundAudioPlayer` (desktop/JVM javax.sound fallback) and `NoopAudioPlayer`
   (safe fallback). `AudioPlayerFactory` selects backend via `PIXEL_AUDIO_BACKEND`:
   `noop|off|none|disabled` -> Noop; `javasound|java` -> JavaSound; `ffmpeg|pipewire`

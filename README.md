@@ -45,6 +45,12 @@ users).
 > unavailable, with backend selection via `PIXEL_AUDIO_BACKEND`
 > (`noop|javasound|ffmpeg|pipewire|mpv|auto`), clean child-process shutdown on
 > stop/pause/seek/close, and factory/process-error tests.
+> Step 9 (v1.5.4) hardens ffmpeg/PipeWire playback on Arch: `pw-cat` receives raw
+> PCM with explicit `--raw --rate/--channels/--format` (s16le/44.1kHz/stereo),
+> ffmpeg/pw-cat/ffplay stderr is separated from the audio pipe and surfaced in
+> UI diagnostics, open/read timeouts trigger a controlled fallback to
+> `ffplay -nodisp -autoexit -loglevel error`, and stop/pause/seek/close/track
+> switches terminate child process trees to avoid hangs/zombies.
 
 ## Features
 

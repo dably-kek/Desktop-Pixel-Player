@@ -7,8 +7,6 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.Path
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -30,6 +28,8 @@ class FfmpegAudioPlayer(
     private val pwCatExecutable: String? = "pw-cat",
     private val ffplayExecutable: String? = "ffplay",
     private val mode: Mode = Mode.FFMPEG_PW_CAT,
+    private val startupTimeoutMs: Long = DEFAULT_STARTUP_TIMEOUT_MS,
+    private val stallTimeoutMs: Long = DEFAULT_STALL_TIMEOUT_MS,
 ) : AudioPlayer {
 
     enum class Mode { FFMPEG_PW_CAT, FFPLAY }
@@ -50,12 +50,15 @@ class FfmpegAudioPlayer(
     @Volatile private var sinkProcess: Process? = null // pw-cat or ffplay
     @Volatile private var pumpThread: Thread? = null
     @Volatile private var stderrThread: Thread? = null
+    @Volatile private var pwCatStderrThread: Thread? = null
     @Volatile private var ffplayThread: Thread? = null
+    @Volatile private var watchdogThread: Thread? = null
     @Volatile private var currentSource: AudioSource? = null
     @Volatile private var desiredPlaying: Boolean = false
     @Volatile private var currentPositionMs: Long = 0L
     @Volatile private var currentDurationMs: Long = 0L
     @Volatile private var lastErrorLine: String? = null
+    private val lastProgressAtMs = AtomicLong(0L)
 
     override fun loadAndPlay(source: AudioSource) {
         if (closed.get()) return
@@ -65,22 +68,29 @@ class FfmpegAudioPlayer(
             desiredPlaying = true
             currentSource = source
             currentPositionMs = 0L
-            // keep duration if known from metadata? reset until probed
             currentDurationMs = 0L
             lastErrorLine = null
+            lastProgressAtMs.set(System.currentTimeMillis())
             stopPipelineLocked(killOnly = true)
             publishLocked(PlaybackStatus.LOADING, source, 0L, 0L, "Запуск ${backendName}...")
             try {
                 startPipelineLocked(source, seekSeconds = 0.0, commandId = cmdId)
             } catch (t: Throwable) {
-                desiredPlaying = false
-                publishLocked(
-                    PlaybackStatus.ERROR,
-                    source,
-                    currentPositionMs,
-                    currentDurationMs,
-                    "Ошибка запуска ${backendName}: ${t.message ?: t::class.java.simpleName}",
-                )
+                val reason = formatLaunchError(backendName, t, lastErrorLine)
+                if (desiredPlaying && canFallbackToFfplay()) {
+                    runCatching { stopPipelineLocked(killOnly = true) }
+                    lastErrorLine = null
+                    publishLocked(PlaybackStatus.LOADING, source, currentPositionMs, currentDurationMs, "Fallback на ffplay: $reason")
+                    try {
+                        startFfplayModeLocked(source, seekSeconds = 0.0, commandId = cmdId, ffplayOverride = ffplayExecutable)
+                    } catch (t2: Throwable) {
+                        desiredPlaying = false
+                        publishLocked(PlaybackStatus.ERROR, source, currentPositionMs, currentDurationMs, "Fallback на ffplay не удался: ${detailMessage(t2)}${suffixDiag(lastErrorLine)}; причина: $reason")
+                    }
+                } else {
+                    desiredPlaying = false
+                    publishLocked(PlaybackStatus.ERROR, source, currentPositionMs, currentDurationMs, reason)
+                }
             }
         }
     }
@@ -96,20 +106,28 @@ class FfmpegAudioPlayer(
             desiredPlaying = true
             currentSource = src
             lastErrorLine = null
+            lastProgressAtMs.set(System.currentTimeMillis())
             stopPipelineLocked(killOnly = true)
             val seekSec = (currentPositionMs.coerceAtLeast(0L)).toDouble() / 1000.0
             publishLocked(PlaybackStatus.LOADING, src, currentPositionMs, currentDurationMs, "Запуск ${backendName}...")
             try {
                 startPipelineLocked(src, seekSeconds = seekSec, commandId = cmdId)
             } catch (t: Throwable) {
-                desiredPlaying = false
-                publishLocked(
-                    PlaybackStatus.ERROR,
-                    src,
-                    currentPositionMs,
-                    currentDurationMs,
-                    "Ошибка запуска ${backendName}: ${t.message ?: t::class.java.simpleName}",
-                )
+                val reason = formatLaunchError(backendName, t, lastErrorLine)
+                if (desiredPlaying && canFallbackToFfplay()) {
+                    runCatching { stopPipelineLocked(killOnly = true) }
+                    lastErrorLine = null
+                    publishLocked(PlaybackStatus.LOADING, src, currentPositionMs, currentDurationMs, "Fallback на ffplay: $reason")
+                    try {
+                        startFfplayModeLocked(src, seekSeconds = seekSec, commandId = cmdId, ffplayOverride = ffplayExecutable)
+                    } catch (t2: Throwable) {
+                        desiredPlaying = false
+                        publishLocked(PlaybackStatus.ERROR, src, currentPositionMs, currentDurationMs, "Fallback на ffplay не удался: ${detailMessage(t2)}${suffixDiag(lastErrorLine)}; причина: $reason")
+                    }
+                } else {
+                    desiredPlaying = false
+                    publishLocked(PlaybackStatus.ERROR, src, currentPositionMs, currentDurationMs, reason)
+                }
             }
         }
     }
@@ -120,7 +138,6 @@ class FfmpegAudioPlayer(
             if (closed.get()) return
             desiredPlaying = false
             val src = currentSource ?: _state.value.source
-            // Stop pipeline but keep position.
             stopPipelineLocked(killOnly = true)
             publishLocked(
                 status = if (src == null) PlaybackStatus.IDLE else PlaybackStatus.PAUSED,
@@ -152,20 +169,28 @@ class FfmpegAudioPlayer(
             val shouldPlay = desiredPlaying || _state.value.status == PlaybackStatus.PLAYING || _state.value.status == PlaybackStatus.LOADING || _state.value.status == PlaybackStatus.BUFFERING
             desiredPlaying = shouldPlay
             lastErrorLine = null
+            lastProgressAtMs.set(System.currentTimeMillis())
             stopPipelineLocked(killOnly = true)
             if (shouldPlay) {
                 publishLocked(PlaybackStatus.LOADING, src, currentPositionMs, maxOf(currentDurationMs, dur), null)
                 try {
                     startPipelineLocked(src, seekSeconds = currentPositionMs.toDouble() / 1000.0, commandId = cmdId)
                 } catch (t: Throwable) {
-                    desiredPlaying = false
-                    publishLocked(
-                        PlaybackStatus.ERROR,
-                        src,
-                        currentPositionMs,
-                        maxOf(currentDurationMs, dur),
-                        "Ошибка запуска ${backendName}: ${t.message ?: t::class.java.simpleName}",
-                    )
+                    val reason = formatLaunchError(backendName, t, lastErrorLine)
+                    if (desiredPlaying && canFallbackToFfplay()) {
+                        runCatching { stopPipelineLocked(killOnly = true) }
+                        lastErrorLine = null
+                        publishLocked(PlaybackStatus.LOADING, src, currentPositionMs, maxOf(currentDurationMs, dur), "Fallback на ffplay: $reason")
+                        try {
+                            startFfplayModeLocked(src, seekSeconds = currentPositionMs.toDouble() / 1000.0, commandId = cmdId, ffplayOverride = ffplayExecutable)
+                        } catch (t2: Throwable) {
+                            desiredPlaying = false
+                            publishLocked(PlaybackStatus.ERROR, src, currentPositionMs, maxOf(currentDurationMs, dur), "Fallback на ffplay не удался: ${detailMessage(t2)}${suffixDiag(lastErrorLine)}; причина: $reason")
+                        }
+                    } else {
+                        desiredPlaying = false
+                        publishLocked(PlaybackStatus.ERROR, src, currentPositionMs, maxOf(currentDurationMs, dur), reason)
+                    }
                 }
             } else {
                 publishLocked(PlaybackStatus.PAUSED, src, currentPositionMs, maxOf(currentDurationMs, dur), null)
@@ -208,55 +233,26 @@ class FfmpegAudioPlayer(
         val pwcat = pwCatExecutable ?: throw IllegalStateException("pw-cat не найден")
         val input = source.toFfmpegInput()
 
-        val ffmpegCmd = buildList {
-            add(ffmpeg)
-            add("-hide_banner")
-            add("-loglevel"); add("error")
-            add("-nostdin")
-            if (seekSeconds > 0.01) {
-                add("-ss"); add(formatSeconds(seekSeconds))
-            }
-            // For remote/HLS, allow reconnect a bit.
-            if (source is AudioSource.RemoteUrl) {
-                add("-reconnect"); add("1")
-                add("-reconnect_streamed"); add("1")
-                add("-reconnect_delay_max"); add("5")
-            }
-            add("-i"); add(input)
-            add("-vn"); add("-sn"); add("-dn")
-            add("-ac"); add("2")
-            add("-ar"); add("44100")
-            add("-f"); add("s16le")
-            add("pipe:1")
-        }
-
-        val pwCatCmd = listOf(
-            pwcat,
-            "--playback",
-            "--raw",
-            "--rate", "44100",
-            "--channels", "2",
-            "--format", "s16",
-            "--media-name", "PixelPlayer",
-            "-",
-        )
+        val ffmpegCmd = buildFfmpegPipeCommand(ffmpeg, input, seekSeconds, source is AudioSource.RemoteUrl)
+        val pwCatCmd = buildPwCatCommand(pwcat)
 
         val ff = try {
             ProcessBuilder(ffmpegCmd).redirectErrorStream(false).start()
         } catch (t: Throwable) {
-            throw IOException("Не удалось запустить ffmpeg (${t.message ?: t::class.java.simpleName})", t)
+            throw IOException("Не удалось запустить ffmpeg (${detailMessage(t)})", t)
         }
         val pw = try {
             ProcessBuilder(pwCatCmd).redirectErrorStream(false).start()
         } catch (t: Throwable) {
             runCatching { ff.destroyForcibly() }
             runCatching { ff.waitFor(500, TimeUnit.MILLISECONDS) }
-            throw IOException("Не удалось запустить pw-cat (${t.message ?: t::class.java.simpleName})", t)
+            throw IOException("Не удалось запустить pw-cat (${detailMessage(t)})", t)
         }
 
         ffmpegProcess = ff
         sinkProcess = pw
         currentPositionMs = (seekSeconds * 1000.0).roundToLong().coerceAtLeast(0L)
+        lastProgressAtMs.set(System.currentTimeMillis())
 
         // Drain pw-cat stderr to avoid blocking (and capture errors).
         val pwErrThread = Thread({
@@ -264,14 +260,16 @@ class FfmpegAudioPlayer(
                 pw.errorStream.bufferedReader(Charsets.UTF_8).use { br ->
                     while (!Thread.currentThread().isInterrupted && !closed.get()) {
                         val line = br.readLine() ?: break
-                        if (line.isNotBlank()) lastErrorLine = line.trim().take(300)
+                        val trimmed = line.trim()
+                        if (trimmed.isNotEmpty()) lastErrorLine = "pw-cat: ${trimmed.take(280)}"
                     }
                 }
             }
         }, "pixel-ffmpeg-pwcat-stderr").apply { isDaemon = true; start() }
+        pwCatStderrThread = pwErrThread
 
         // Capture ffmpeg stderr (duration / errors)
-        stderrThread = Thread({
+        val ffErrThread = Thread({
             runCatching {
                 ff.errorStream.bufferedReader(Charsets.UTF_8).use { br ->
                     while (!Thread.currentThread().isInterrupted && !closed.get()) {
@@ -285,31 +283,75 @@ class FfmpegAudioPlayer(
                                 _state.value = st.copy(durationMs = maxOf(st.durationMs, durMs))
                             }
                         }
-                        // keep last meaningful line for error reporting
                         if (!trimmed.startsWith("frame=") && !trimmed.startsWith("size=")) {
-                            lastErrorLine = trimmed.take(300)
+                            lastErrorLine = "ffmpeg: ${trimmed.take(280)}"
                         }
                     }
                 }
             }
         }, "pixel-ffmpeg-stderr").apply { isDaemon = true; start() }
+        stderrThread = ffErrThread
 
         val baseSeekMs = currentPositionMs
+        val firstByteSeen = AtomicBoolean(false)
+        watchdogThread = Thread({
+            try {
+                while (!Thread.currentThread().isInterrupted && !closed.get()) {
+                    if (commandSeq.get() != commandId) return@Thread
+                    val now = System.currentTimeMillis()
+                    val last = lastProgressAtMs.get()
+                    val timeout = if (firstByteSeen.get()) stallTimeoutMs else startupTimeoutMs
+                    if (timeout > 0 && now - last >= timeout) {
+                        val msg = if (firstByteSeen.get()) {
+                            "Таймаут чтения аудиопотока (${timeout}мс)${suffixDiag(lastErrorLine)}"
+                        } else {
+                            "Таймаут открытия аудиопотока (${timeout}мс)${suffixDiag(lastErrorLine)}"
+                        }
+                        lastErrorLine = msg
+                        // Unblock pump: kill ffmpeg and pw-cat (and descendants) so read/write doesn't hang.
+                        killProcessTree(ff)
+                        killProcessTree(pw)
+                        runCatching { ff.inputStream.close() }
+                        runCatching { ff.errorStream.close() }
+                        runCatching { pw.outputStream.close() }
+                        runCatching { pw.inputStream.close() }
+                        return@Thread
+                    }
+                    Thread.sleep(200)
+                }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }, "pixel-ffmpeg-watchdog").apply { isDaemon = true; start() }
+
         pumpThread = Thread({
             var bytesPumped = 0L
-            val bytesPerSecond = 44100L * 2L * 2L
+            val bytesPerSecond = PCM_SAMPLE_RATE.toLong() * PCM_CHANNELS.toLong() * PCM_BYTES_PER_SAMPLE.toLong()
             var ffExit: Int? = null
             var pwDiedEarly = false
+            var pumpError: Throwable? = null
             try {
                 BufferedInputStream(ff.inputStream).use { inputStream ->
                     BufferedOutputStream(pw.outputStream).use { out ->
                         val buf = ByteArray(DEFAULT_BUFFER_SIZE * 4)
                         while (!Thread.currentThread().isInterrupted && !closed.get()) {
                             if (commandSeq.get() != commandId) return@Thread
-                            val n = inputStream.read(buf)
+                            val n = try {
+                                inputStream.read(buf)
+                            } catch (t: Throwable) {
+                                pumpError = t
+                                break
+                            }
                             if (n <= 0) break
-                            out.write(buf, 0, n)
-                            out.flush()
+                            if (!firstByteSeen.get()) firstByteSeen.set(true)
+                            lastProgressAtMs.set(System.currentTimeMillis())
+                            try {
+                                out.write(buf, 0, n)
+                                out.flush()
+                            } catch (t: Throwable) {
+                                pumpError = t
+                                break
+                            }
                             bytesPumped += n.toLong()
                             val pos = baseSeekMs + ((bytesPumped * 1000.0) / bytesPerSecond.toDouble()).roundToLong()
                             currentPositionMs = pos
@@ -330,29 +372,24 @@ class FfmpegAudioPlayer(
                         runCatching { out.flush() }
                     }
                 }
-                // ffmpeg stdout EOF. Close pw-cat stdin (done by use{}) so it can drain.
                 ffExit = runCatching { ff.waitFor(2, TimeUnit.SECONDS).let { if (it) ff.exitValue() else null } }.getOrNull()
                 if (ffExit == null) {
-                    // still running? wait a bit more
                     ffExit = runCatching { if (ff.waitFor(3, TimeUnit.SECONDS)) ff.exitValue() else null }.getOrNull()
                 }
                 if (!pwDiedEarly) {
-                    // let pw-cat drain
                     runCatching { pw.waitFor(5, TimeUnit.SECONDS) }
                 }
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
             } catch (t: Throwable) {
-                if (!closed.get() && commandSeq.get() == commandId) {
-                    lastErrorLine = t.message ?: lastErrorLine
-                }
+                pumpError = t
             } finally {
                 val pwExit = runCatching { if (pw.isAlive) null else pw.exitValue() }.getOrNull()
-                // Ensure processes are not left running (if we broke early)
                 cleanupProcess(ff)
                 cleanupProcess(pw)
-                runCatching { pwErrThread.join(200) }
-                runCatching { stderrThread?.join(200) }
+                runCatching { pwErrThread.join(250) }
+                runCatching { ffErrThread.join(250) }
+                runCatching { watchdogThread?.takeIf { it !== Thread.currentThread() }?.interrupt() }
 
                 if (closed.get() || commandSeq.get() != commandId) return@Thread
 
@@ -361,17 +398,23 @@ class FfmpegAudioPlayer(
                 val ffCode = ffExit ?: runCatching { ff.exitValue() }.getOrNull()
                 val pwCode = pwExit ?: runCatching { pw.exitValue() }.getOrNull()
 
-                if (pwDiedEarly && pwCode != 0) {
-                    publishAsyncError(commandId, source, "pw-cat завершился с ошибкой${pwCode?.let { " (код $it)" } ?: ""}${errLine?.let { ": $it" } ?: ""}")
+                val failureMessage = when {
+                    errLine?.contains("Таймаут ") == true -> errLine
+                    pwDiedEarly && pwCode != 0 -> "pw-cat завершился с ошибкой${pwCode?.let { " (код $it)" } ?: ""}${suffixDiag(errLine)}"
+                    pumpError != null && desiredPlaying -> "Ошибка аудиопайпа ffmpeg->pw-cat: ${detailMessage(pumpError)}${suffixDiag(errLine)}"
+                    ffCode != null && ffCode != 0 && desiredPlaying -> "ffmpeg завершился с ошибкой (код $ffCode)${suffixDiag(errLine)}"
+                    else -> null
+                }
+
+                if (failureMessage != null) {
+                    if (desiredPlaying && canFallbackToFfplay()) {
+                        fallbackToFfplay(commandId, source, baseSeekMs, failureMessage)
+                    } else {
+                        publishAsyncError(commandId, source, failureMessage)
+                    }
                     return@Thread
                 }
 
-                if (ffCode != null && ffCode != 0 && desiredPlaying) {
-                    publishAsyncError(commandId, source, "ffmpeg завершился с ошибкой (код $ffCode)${errLine?.let { ": $it" } ?: ""}")
-                    return@Thread
-                }
-
-                // Natural EOF or stopped-after-pump: if desiredPlaying still true and ffmpeg ended cleanly, mark idle (finished).
                 if (desiredPlaying && !pwDiedEarly) {
                     desiredPlaying = false
                     val dur = maxOf(currentDurationMs, finalPos)
@@ -380,34 +423,59 @@ class FfmpegAudioPlayer(
             }
         }, "pixel-ffmpeg-pump").apply { isDaemon = true; start() }
 
-        // Mark as playing optimistically; pump thread will keep updating.
         publishLocked(PlaybackStatus.PLAYING, source, currentPositionMs, currentDurationMs, null)
     }
 
-    private fun startFfplayModeLocked(source: AudioSource, seekSeconds: Double, commandId: Long) {
-        val ffplay = ffplayExecutable ?: throw IllegalStateException("ffplay не найден")
-        val input = source.toFfmpegInput()
-        val cmd = buildList {
-            add(ffplay)
-            add("-nodisp")
-            add("-autoexit")
-            add("-loglevel"); add("error")
-            add("-vn")
-            add("-infbuf")
-            if (seekSeconds > 0.01) {
-                add("-ss"); add(formatSeconds(seekSeconds))
+    private fun canFallbackToFfplay(): Boolean {
+        return mode == Mode.FFMPEG_PW_CAT && !ffplayExecutable.isNullOrBlank()
+    }
+
+    private fun fallbackToFfplay(commandId: Long, source: AudioSource, baseSeekMs: Long, reason: String) {
+        synchronized(lock) {
+            if (closed.get() || commandSeq.get() != commandId || !desiredPlaying) return
+            val ffplayExe = ffplayExecutable?.takeIf { it.isNotBlank() } ?: run {
+                publishLocked(PlaybackStatus.ERROR, source, currentPositionMs, currentDurationMs, reason)
+                return
             }
-            add("-i"); add(input)
+            stopPipelineLocked(killOnly = true)
+            lastErrorLine = null
+            lastProgressAtMs.set(System.currentTimeMillis())
+            publishLocked(
+                PlaybackStatus.LOADING,
+                source,
+                baseSeekMs.coerceAtLeast(0L),
+                currentDurationMs,
+                "Fallback на ffplay: $reason",
+            )
+            try {
+                startFfplayModeLocked(source, seekSeconds = baseSeekMs.coerceAtLeast(0L) / 1000.0, commandId = commandId, ffplayOverride = ffplayExe)
+            } catch (t: Throwable) {
+                desiredPlaying = false
+                publishLocked(
+                    PlaybackStatus.ERROR,
+                    source,
+                    currentPositionMs,
+                    currentDurationMs,
+                    "Fallback на ffplay не удался: ${detailMessage(t)}${suffixDiag(lastErrorLine)}; причина: $reason",
+                )
+            }
         }
+    }
+
+    private fun startFfplayModeLocked(source: AudioSource, seekSeconds: Double, commandId: Long, ffplayOverride: String? = null) {
+        val ffplay = (ffplayOverride ?: ffplayExecutable) ?: throw IllegalStateException("ffplay не найден")
+        val input = source.toFfmpegInput()
+        val cmd = buildFfplayCommand(ffplay, input, seekSeconds)
 
         val proc = try {
             ProcessBuilder(cmd).redirectErrorStream(false).start()
         } catch (t: Throwable) {
-            throw IOException("Не удалось запустить ffplay (${t.message ?: t::class.java.simpleName})", t)
+            throw IOException("Не удалось запустить ffplay (${detailMessage(t)})", t)
         }
         sinkProcess = proc
         ffmpegProcess = null
         currentPositionMs = (seekSeconds * 1000.0).roundToLong().coerceAtLeast(0L)
+        lastProgressAtMs.set(System.currentTimeMillis())
 
         stderrThread = Thread({
             runCatching {
@@ -424,8 +492,9 @@ class FfmpegAudioPlayer(
                             }
                         }
                         if (!trimmed.startsWith("frame=") && !trimmed.startsWith("size=")) {
-                            lastErrorLine = trimmed.take(300)
+                            lastErrorLine = "ffplay: ${trimmed.take(280)}"
                         }
+                        lastProgressAtMs.set(System.currentTimeMillis())
                     }
                 }
             }
@@ -435,13 +504,13 @@ class FfmpegAudioPlayer(
         val startedAt = System.currentTimeMillis()
         ffplayThread = Thread({
             try {
-                // Position updater loop while process is alive.
                 while (!Thread.currentThread().isInterrupted && !closed.get()) {
                     if (commandSeq.get() != commandId) return@Thread
                     if (!proc.isAlive) break
                     val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
                     val pos = baseSeekMs + elapsed
                     currentPositionMs = pos
+                    lastProgressAtMs.set(System.currentTimeMillis())
                     val st = _state.value
                     if (st.status == PlaybackStatus.LOADING || st.status == PlaybackStatus.PLAYING) {
                         _state.value = st.copy(
@@ -457,7 +526,6 @@ class FfmpegAudioPlayer(
 
                 val exited = proc.waitFor(500, TimeUnit.MILLISECONDS)
                 if (!exited) {
-                    // Still alive but loop ended due to command change/close; killer will handle.
                     return@Thread
                 }
                 if (closed.get() || commandSeq.get() != commandId) return@Thread
@@ -467,18 +535,18 @@ class FfmpegAudioPlayer(
                     val dur = maxOf(currentDurationMs, currentPositionMs)
                     publishAsyncState(commandId, PlaybackStatus.IDLE, source, if (dur > 0L) dur else currentPositionMs, dur, null)
                 } else {
-                    val err = lastErrorLine ?: "ffplay завершился с ошибкой (код $code)"
+                    val err = "ffplay завершился с ошибкой (код $code)${suffixDiag(lastErrorLine)}"
                     publishAsyncError(commandId, source, err)
                 }
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
             } catch (t: Throwable) {
                 if (!closed.get() && commandSeq.get() == commandId) {
-                    publishAsyncError(commandId, source, t.message ?: "Ошибка ffplay")
+                    publishAsyncError(commandId, source, "Ошибка ffplay: ${detailMessage(t)}${suffixDiag(lastErrorLine)}")
                 }
             } finally {
                 cleanupProcess(proc)
-                runCatching { stderrThread?.join(200) }
+                runCatching { stderrThread?.join(250) }
             }
         }, "pixel-ffplay-watch").apply { isDaemon = true; start() }
 
@@ -490,23 +558,32 @@ class FfmpegAudioPlayer(
         val sink = sinkProcess
         val pump = pumpThread
         val err = stderrThread
+        val pwErr = pwCatStderrThread
         val ffplayWatch = ffplayThread
+        val watchdog = watchdogThread
 
         ffmpegProcess = null
         sinkProcess = null
         pumpThread = null
         stderrThread = null
+        pwCatStderrThread = null
         ffplayThread = null
+        watchdogThread = null
 
-        // Close sink stdin first to allow graceful drain for pw-cat when natural EOF was already handled.
-        // For forced stop, just destroy.
+        // Interrupt watchers first so they don't race with cleanup decisions.
+        val current = Thread.currentThread()
+        fun interruptIfOther(t: Thread?) {
+            if (t != null && t !== current) runCatching { t.interrupt() }
+        }
+        interruptIfOther(watchdog)
+        interruptIfOther(pump)
+        interruptIfOther(ffplayWatch)
+        interruptIfOther(err)
+        interruptIfOther(pwErr)
+
         if (sink != null) {
-            if (!killOnly) {
-                runCatching { sink.outputStream.close() }
-            } else {
-                runCatching { sink.outputStream.close() }
-                destroyProcess(sink)
-            }
+            runCatching { sink.outputStream.close() }
+            destroyProcess(sink)
         }
         if (ff != null) {
             runCatching { ff.outputStream.close() }
@@ -514,37 +591,27 @@ class FfmpegAudioPlayer(
             destroyProcess(ff)
         }
 
-        if (sink != null && !killOnly) {
-            // give it a moment to exit after stdin close
-            runCatching {
-                if (!sink.waitFor(800, TimeUnit.MILLISECONDS)) destroyProcess(sink)
-            }
-        }
+        // Do NOT join pump/ffplay/watchdog here: callers may hold `lock`.
+        // Threads are daemons and exit once processes/streams are closed.
 
-        runCatching { pump?.interrupt() }
-        runCatching { ffplayWatch?.interrupt() }
-        runCatching { err?.interrupt() }
-
-        // Do NOT join here: callers may hold `lock` (publishAsync* also needs it).
-        // Threads are daemons and will exit once processes/streams are closed.
-
-        // Final safety: ensure processes are gone.
         if (ff != null) cleanupProcess(ff)
         if (sink != null) cleanupProcess(sink)
     }
 
-    private fun destroyProcess(proc: Process) {
-        runCatching {
-            if (proc.isAlive) {
-                proc.destroy()
-                if (!proc.waitFor(200, TimeUnit.MILLISECONDS)) {
-                    proc.destroyForcibly()
-                    proc.waitFor(500, TimeUnit.MILLISECONDS)
-                }
-            } else {
-                runCatching { proc.waitFor(50, TimeUnit.MILLISECONDS) }
-            }
+    private fun killProcessTree(proc: Process) {
+        runCatching { proc.toHandle().descendants().forEach { c -> runCatching { c.destroy() } } }
+        runCatching { proc.destroy() }
+        val exited = runCatching { proc.waitFor(250, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        if (!exited) {
+            runCatching { proc.toHandle().descendants().forEach { c -> runCatching { c.destroyForcibly() } } }
+            runCatching { proc.destroyForcibly() }
+            runCatching { proc.waitFor(800, TimeUnit.MILLISECONDS) }
         }
+        runCatching { proc.toHandle().descendants().forEach { c -> runCatching { c.destroyForcibly() } } }
+    }
+
+    private fun destroyProcess(proc: Process) {
+        killProcessTree(proc)
     }
 
     private fun cleanupProcess(proc: Process) {
@@ -600,13 +667,69 @@ class FfmpegAudioPlayer(
     }
 
     companion object {
+        internal const val DEFAULT_STARTUP_TIMEOUT_MS: Long = 12_000L
+        internal const val DEFAULT_STALL_TIMEOUT_MS: Long = 10_000L
+        internal const val PCM_SAMPLE_RATE: Int = 44_100
+        internal const val PCM_CHANNELS: Int = 2
+        internal const val PCM_BYTES_PER_SAMPLE: Int = 2
+        internal const val PCM_FORMAT: String = "s16"
+
         internal fun formatSeconds(seconds: Double): String {
             val s = if (seconds.isFinite() && seconds > 0) seconds else 0.0
             return String.format(Locale.US, "%.3f", s)
         }
 
+        internal fun buildFfmpegPipeCommand(
+            ffmpegExecutable: String,
+            input: String,
+            seekSeconds: Double,
+            isRemote: Boolean,
+        ): List<String> = buildList {
+            add(ffmpegExecutable)
+            add("-hide_banner")
+            add("-loglevel"); add("error")
+            add("-nostdin")
+            if (seekSeconds > 0.01) {
+                add("-ss"); add(formatSeconds(seekSeconds))
+            }
+            if (isRemote) {
+                add("-reconnect"); add("1")
+                add("-reconnect_streamed"); add("1")
+                add("-reconnect_delay_max"); add("5")
+            }
+            add("-i"); add(input)
+            add("-vn"); add("-sn"); add("-dn")
+            add("-ac"); add(PCM_CHANNELS.toString())
+            add("-ar"); add(PCM_SAMPLE_RATE.toString())
+            add("-f"); add("${PCM_FORMAT}le")
+            add("pipe:1")
+        }
+
+        internal fun buildPwCatCommand(pwCatExecutable: String): List<String> = listOf(
+            pwCatExecutable,
+            "--playback",
+            "--raw",
+            "--rate", PCM_SAMPLE_RATE.toString(),
+            "--channels", PCM_CHANNELS.toString(),
+            "--format", PCM_FORMAT,
+            "--media-name", "PixelPlayer",
+            "-",
+        )
+
+        internal fun buildFfplayCommand(ffplayExecutable: String, input: String, seekSeconds: Double): List<String> = buildList {
+            add(ffplayExecutable)
+            add("-nodisp")
+            add("-autoexit")
+            add("-loglevel"); add("error")
+            add("-vn")
+            add("-infbuf")
+            if (seekSeconds > 0.01) {
+                add("-ss"); add(formatSeconds(seekSeconds))
+            }
+            add("-i"); add(input)
+        }
+
         internal fun parseDurationLine(line: String): Long? {
-            // ffmpeg prints: "Duration: 00:01:23.45, start: ..."
             val idx = line.indexOf("Duration:")
             if (idx < 0) return null
             val tail = line.substring(idx + "Duration:".length).trim()
@@ -616,7 +739,6 @@ class FfmpegAudioPlayer(
         }
 
         internal fun parseHmsToMs(token: String): Long? {
-            // HH:MM:SS.mmm (seconds can have decimals)
             val parts = token.split(":")
             if (parts.size != 3) return null
             val h = parts[0].toLongOrNull() ?: return null
@@ -627,7 +749,30 @@ class FfmpegAudioPlayer(
         }
 
         internal fun isProcessAlive(proc: Process?): Boolean = proc?.isAlive == true
+
+        internal fun detailMessage(t: Throwable): String {
+            val msg = (t.message ?: t::class.java.simpleName).trim()
+            return when {
+                msg.equals("stream closed", ignoreCase = true) -> "поток закрыт (stream closed)"
+                msg.isBlank() -> t::class.java.simpleName
+                else -> msg
+            }
+        }
+
+        internal fun suffixDiag(stderrLine: String?): String {
+            val s = stderrLine?.trim().orEmpty()
+            if (s.isBlank()) return ""
+            return " | stderr: ${s.take(300)}"
+        }
     }
+
+    private fun formatLaunchError(backendName: String, t: Throwable, stderrLine: String?): String {
+        return "Ошибка запуска $backendName: ${detailMessage(t)}${suffixDiag(stderrLine)}"
+    }
+
+    private fun detailMessage(t: Throwable): String = Companion.detailMessage(t)
+
+    private fun suffixDiag(stderrLine: String?): String = Companion.suffixDiag(stderrLine)
 }
 
 private fun AudioSource.toFfmpegInput(): String = when (this) {
