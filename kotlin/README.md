@@ -26,6 +26,12 @@ application at repository root.
   Вызовы идут асинхронно (off UI thread), быстрые поиски отменяют предыдущий запрос,
   ошибки `CoreException`/fallback маппятся в состояние UI. Демо-треки остаются
   стартовым/безопасным fallback, сеть/нативное ядро не требуются при запуске.
+- **Step 7 (2027-01-02, v1.5.1):** реальное (безопасное) воспроизведение аудио и
+  двусторонняя синхронизация `PlayerController` <-> `PlayerScreen`:
+  `AudioPlayer` (JavaSound backend + `NoopAudioPlayer` fallback), Play/Pause,
+  next/prev, seek по `WavyProgress` (scrub не дёргается во время drag), использование
+  `cachedPath`/результата `resolve` при наличии, честный статус/ошибка при
+  недоступном источнике/бэкенде, идемпотентное освобождение ресурсов в `close()`.
 - Target stack: Kotlin/JVM + Compose Multiplatform Desktop (Material 3).
 - Baseline for migration decisions: `docs/adr/0001-kotlin-migration-and-rust-core.md`.
 - PySide6 archive baseline: tag `pyside6-v1.4.0-archive` / branch `archive/pyside6-v1.4.0` (commit `9787973`).
@@ -43,6 +49,11 @@ application at repository root.
   exposed as `StateFlow<PlayerUiState>`, bridge calls run off the UI thread, stale
   search/resolve requests are cancelled, and `CoreException`/parse errors degrade to
   UI messages while keeping demo tracks available.
+- Audio playback layer (`app/audio/`): `AudioPlayer` interface + `PlaybackState`,
+  safe `JavaSoundAudioPlayer` (desktop/JVM javax.sound) and `NoopAudioPlayer`
+  fallback. `AudioPlayerFactory` selects backend (`PIXEL_AUDIO_BACKEND=noop|off`
+  forces fallback). Controller uses cached file or resolved URL when available and
+  surfaces playback/source errors to UI without crashes.
 - M3 Expressive UI draft (demo preview + light state wiring):
   - tonal dark M3 surface roles (`surface` / `surfaceContainer*` / `primaryContainer`),
     no decorative 1px borders and no dirty drop-shadows;
@@ -69,6 +80,9 @@ application at repository root.
   `../assets/icons/m3/` with safe fallback (window must not crash if missing).
 - Minimal state indicators in UI: backend mode (Native/Fallback), search status/errors,
   selected-track cache/resolve status and explicit Resolve action (no autoplay/network on startup).
+- Playback controls are wired to controller state: Play/Pause, next/prev, and
+  WavyProgress seek (click/drag) update `PlayerController`; scrub drag holds a local
+  scrub fraction to avoid progress jitter until commit.
 - No packaging/release wiring yet.
 - Rust C ABI bridge is available as an optional Kotlin-side adapter (`ffi_c`) and is
   wired through the state/controller layer (not directly from composables). Python/PyO3

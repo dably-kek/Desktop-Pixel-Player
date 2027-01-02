@@ -1,5 +1,9 @@
 package com.pixelplayer.app
 
+import com.pixelplayer.app.audio.AudioPlayer
+import com.pixelplayer.app.audio.AudioSource
+import com.pixelplayer.app.audio.NoopAudioPlayer
+import com.pixelplayer.app.audio.PlaybackStatus
 import com.pixelplayer.core.CoreBridge
 import com.pixelplayer.core.CoreException
 import com.pixelplayer.core.FallbackCoreBridge
@@ -13,9 +17,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -32,6 +38,8 @@ class PlayerController(
     parentScope: CoroutineScope? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val closeBridgeOnClose: Boolean = true,
+    private val audioPlayer: AudioPlayer = NoopAudioPlayer(),
+    private val closeAudioOnClose: Boolean = true,
 ) : AutoCloseable {
 
     private val ownsScope = parentScope == null
@@ -43,9 +51,30 @@ class PlayerController(
     private var searchJob: Job? = null
     private var resolveJob: Job? = null
     private var cacheJob: Job? = null
+    private var playbackPrepareJob: Job? = null
 
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
+
+    init {
+        scope.launch {
+            audioPlayer.state.collect { playback ->
+                if (closed.get()) return@collect
+                _state.update { st ->
+                    st.copy(
+                        isPlaying = playback.status == PlaybackStatus.PLAYING,
+                        playbackStatus = playback.status.toUiStatus(),
+                        playbackPositionMs = playback.positionMs.coerceAtLeast(0L),
+                        playbackDurationMs = maxOf(st.playbackDurationMs, playback.durationMs.coerceAtLeast(0L), st.selectedTrack?.durationMs ?: 0L)
+                            .let { maxKnown ->
+                                if (playback.durationMs > 0L) playback.durationMs else maxKnown
+                            },
+                        playbackMessage = playback.message,
+                    )
+                }
+            }
+        }
+    }
 
     private fun initialState(): PlayerUiState {
         val mode = if (bridge.isNative) BackendMode.NATIVE else BackendMode.FALLBACK
@@ -66,14 +95,10 @@ class PlayerController(
     }
 
     fun selectTrack(index: Int) {
-        val safe = index.coerceIn(0, (_state.value.tracks.size - 1).coerceAtLeast(0))
-        _state.update {
-            if (it.selectedIndex == safe) it else it.copy(
-                selectedIndex = safe,
-                resolve = ResolveUiState(), // stale resolve result does not belong to new selection
-            )
-        }
-        refreshSelectedCacheStatus()
+        val wasPlaying = _state.value.isPlaying ||
+            _state.value.playbackStatus == PlaybackUiStatus.LOADING ||
+            _state.value.playbackStatus == PlaybackUiStatus.BUFFERING
+        selectTrackInternal(index, autoplay = wasPlaying)
     }
 
     /** Triggered by explicit user action. Does not run at startup. */
@@ -216,11 +241,207 @@ class PlayerController(
         }
     }
 
+    fun togglePlayPause() {
+        if (closed.get()) return
+        val st = _state.value
+        when (st.playbackStatus) {
+            PlaybackUiStatus.PLAYING, PlaybackUiStatus.LOADING, PlaybackUiStatus.BUFFERING -> {
+                audioPlayer.pause()
+            }
+            else -> {
+                playSelected(forceRestart = false)
+            }
+        }
+    }
+
+    fun nextTrack() {
+        val st = _state.value
+        if (st.tracks.isEmpty()) return
+        val next = (st.selectedIndex + 1) % st.tracks.size
+        val wasPlaying = st.isPlaying || st.playbackStatus == PlaybackUiStatus.LOADING || st.playbackStatus == PlaybackUiStatus.BUFFERING
+        selectTrackInternal(next, autoplay = wasPlaying)
+    }
+
+    fun previousTrack() {
+        val st = _state.value
+        if (st.tracks.isEmpty()) return
+        val prev = (st.selectedIndex - 1 + st.tracks.size) % st.tracks.size
+        val wasPlaying = st.isPlaying || st.playbackStatus == PlaybackUiStatus.LOADING || st.playbackStatus == PlaybackUiStatus.BUFFERING
+        selectTrackInternal(prev, autoplay = wasPlaying)
+    }
+
+    fun beginScrub() {
+        val st = _state.value
+        if (st.scrubFraction == null) {
+            _state.update { it.copy(scrubFraction = it.progressFraction) }
+        }
+    }
+
+    fun scrubTo(fraction: Float) {
+        _state.update { it.copy(scrubFraction = fraction.coerceIn(0f, 1f)) }
+    }
+
+    fun commitScrub(fraction: Float? = null) {
+        val target = (fraction ?: _state.value.scrubFraction ?: return).coerceIn(0f, 1f)
+        _state.update { it.copy(scrubFraction = target) }
+        // Apply seek to backend if there is an active/known source; then clear scrub.
+        audioPlayer.seekToFraction(target)
+        val dur = _state.value.effectiveDurationMs
+        if (dur > 0L) {
+            _state.update { it.copy(playbackPositionMs = (dur * target).toLong(), scrubFraction = null) }
+        } else {
+            _state.update { it.copy(scrubFraction = null) }
+        }
+    }
+
+    fun endScrub() {
+        commitScrub(_state.value.scrubFraction)
+    }
+
+    private fun selectTrackInternal(index: Int, autoplay: Boolean) {
+        val safe = index.coerceIn(0, (_state.value.tracks.size - 1).coerceAtLeast(0))
+        playbackPrepareJob?.cancel()
+        if (autoplay) {
+            audioPlayer.stop()
+        }
+        _state.update {
+            it.copy(
+                selectedIndex = safe,
+                resolve = ResolveUiState(),
+                scrubFraction = null,
+                playbackPositionMs = 0L,
+                playbackDurationMs = 0L,
+            )
+        }
+        refreshSelectedCacheStatus()
+        if (autoplay) {
+            playSelected(forceRestart = true)
+        } else {
+            audioPlayer.stop()
+            _state.update {
+                it.copy(
+                    playbackPositionMs = 0L,
+                    playbackDurationMs = it.selectedTrack?.durationMs ?: 0L,
+                    playbackStatus = PlaybackUiStatus.IDLE,
+                    isPlaying = false,
+                    playbackMessage = null,
+                    scrubFraction = null,
+                )
+            }
+        }
+    }
+
+    private fun playSelected(forceRestart: Boolean) {
+        if (closed.get()) return
+        val track = _state.value.selectedTrack ?: return
+        val st = _state.value
+
+        // If already playing/paused same context and no restart requested, just delegate to player.
+        if (!forceRestart && st.playbackStatus == PlaybackUiStatus.PAUSED) {
+            audioPlayer.play()
+            return
+        }
+
+        playbackPrepareJob?.cancel()
+        playbackPrepareJob = scope.launch {
+            _state.update {
+                it.copy(
+                    playbackStatus = PlaybackUiStatus.LOADING,
+                    isPlaying = false,
+                    playbackMessage = "Подготовка воспроизведения...",
+                    playbackPositionMs = if (forceRestart) 0L else it.playbackPositionMs,
+                    playbackDurationMs = track.durationMs,
+                    scrubFraction = null,
+                )
+            }
+            try {
+                val source = withContext(ioDispatcher) { resolveAudioSourceForTrack(track) }
+                if (closed.get()) return@launch
+                if (source == null) {
+                    _state.update {
+                        it.copy(
+                            playbackStatus = PlaybackUiStatus.ERROR,
+                            isPlaying = false,
+                            playbackMessage = "Нет доступного источника для воспроизведения (кэш/resolve недоступен)",
+                        )
+                    }
+                    return@launch
+                }
+                audioPlayer.loadAndPlay(source)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (closed.get()) return@launch
+                _state.update {
+                    it.copy(
+                        playbackStatus = PlaybackUiStatus.ERROR,
+                        isPlaying = false,
+                        playbackMessage = t.toUiMessage("Воспроизведение не запущено"),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun resolveAudioSourceForTrack(track: TrackUiModel): AudioSource? {
+        // 1) Local cached file (best for real playback)
+        val cached = track.cachedPath?.takeIf { it.isNotBlank() }
+            ?: runCatching { bridge.cachedPath(track.id) }.getOrNull()
+        if (!cached.isNullOrBlank() && File(cached).exists()) {
+            updateTrackCache(track.id, cachedPath = cached, artworkPath = track.artworkPath)
+            return AudioSource.LocalFile(cached)
+        }
+
+        // 2) If resolve already has a URL for this track, use it.
+        val resolvedState = _state.value.resolve
+        if (resolvedState.trackId == track.id && resolvedState.status == ResolveStatus.SUCCESS && !resolvedState.url.isNullOrBlank()) {
+            return AudioSource.RemoteUrl(resolvedState.url)
+        }
+
+        // 3) Demo track without local source: cannot be played by audio backend.
+        if (track.source != TrackSource.REMOTE) {
+            return null
+        }
+
+        // 4) Resolve remote track on demand.
+        val resolved = bridge.resolve(track.id)
+        _state.update {
+            it.copy(
+                resolve = ResolveUiState(
+                    status = ResolveStatus.SUCCESS,
+                    trackId = track.id,
+                    url = resolved.url,
+                    kind = resolved.kind,
+                    mime = resolved.mime,
+                    message = "Resolve OK: ${resolved.kind} (${resolved.mime})",
+                )
+            )
+        }
+        return AudioSource.RemoteUrl(resolved.url)
+    }
+
+    private fun updateTrackCache(trackId: Long, cachedPath: String?, artworkPath: String?) {
+        _state.update { st ->
+            val idx = st.tracks.indexOfFirst { it.id == trackId }
+            if (idx < 0) return@update st
+            val cur = st.tracks[idx]
+            val updated = cur.copy(
+                cachedPath = cachedPath ?: cur.cachedPath,
+                artworkPath = artworkPath ?: cur.artworkPath,
+            )
+            if (updated == cur) st else st.copy(tracks = st.tracks.toMutableList().also { it[idx] = updated })
+        }
+    }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         searchJob?.cancel()
         resolveJob?.cancel()
         cacheJob?.cancel()
+        playbackPrepareJob?.cancel()
+        if (closeAudioOnClose) {
+            runCatching { audioPlayer.close() }
+        }
         if (ownsScope) {
             scope.cancel()
         }
@@ -228,6 +449,15 @@ class PlayerController(
             runCatching { bridge.close() }
         }
     }
+}
+
+private fun PlaybackStatus.toUiStatus(): PlaybackUiStatus = when (this) {
+    PlaybackStatus.IDLE -> PlaybackUiStatus.IDLE
+    PlaybackStatus.LOADING -> PlaybackUiStatus.LOADING
+    PlaybackStatus.PLAYING -> PlaybackUiStatus.PLAYING
+    PlaybackStatus.PAUSED -> PlaybackUiStatus.PAUSED
+    PlaybackStatus.BUFFERING -> PlaybackUiStatus.BUFFERING
+    PlaybackStatus.ERROR -> PlaybackUiStatus.ERROR
 }
 
 internal class SearchParseException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)

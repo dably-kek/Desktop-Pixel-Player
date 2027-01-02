@@ -1,5 +1,9 @@
 package com.pixelplayer.app
 
+import com.pixelplayer.app.audio.AudioPlayer
+import com.pixelplayer.app.audio.AudioSource
+import com.pixelplayer.app.audio.PlaybackState
+import com.pixelplayer.app.audio.PlaybackStatus
 import com.pixelplayer.core.CoreBridge
 import com.pixelplayer.core.CoreErrorCode
 import com.pixelplayer.core.CoreException
@@ -9,6 +13,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import kotlin.test.Test
@@ -186,6 +193,216 @@ class PlayerControllerTest {
 
         controller.close()
         scope.cancel()
+    }
+
+    @Test
+    fun `toggle play pause resolves remote track and controls audio player`() = runBlocking {
+        val audio = FakeAudioPlayer()
+        val bridge = FakeCoreBridge(
+            searchJsonResult = """[{"id": 501, "title": "Remote", "artist": "A", "duration": 120000, "artwork": "", "permalink": ""}]""",
+            resolve = mapOf(501L to ResolveResult("https://audio.example/501.mp3", "progressive", "audio/mpeg")),
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlayerController(bridge, parentScope = scope, ioDispatcher = Dispatchers.Unconfined, audioPlayer = audio)
+
+        controller.search("remote")
+        yield()
+        controller.togglePlayPause()
+        yield()
+
+        assertEquals(1, audio.loadAndPlayCalls)
+        assertIs<AudioSource.RemoteUrl>(audio.lastSource)
+        assertEquals("https://audio.example/501.mp3", (audio.lastSource as AudioSource.RemoteUrl).url)
+        assertEquals(PlaybackUiStatus.PLAYING, controller.state.value.playbackStatus)
+        assertTrue(controller.state.value.isPlaying)
+
+        controller.togglePlayPause()
+        yield()
+        assertEquals(1, audio.pauseCalls)
+        assertEquals(PlaybackUiStatus.PAUSED, controller.state.value.playbackStatus)
+        assertFalse(controller.state.value.isPlaying)
+
+        controller.togglePlayPause()
+        yield()
+        assertEquals(1, audio.playCalls)
+        assertEquals(PlaybackUiStatus.PLAYING, controller.state.value.playbackStatus)
+
+        controller.close()
+        scope.cancel()
+    }
+
+    @Test
+    fun `scrub does not jerk position and commit seeks audio`() = runBlocking {
+        val audio = FakeAudioPlayer()
+        val bridge = FakeCoreBridge(
+            searchJsonResult = """[{"id": 700, "title": "Track", "artist": "A", "duration": 100000, "artwork": "", "permalink": ""}]""",
+            resolve = mapOf(700L to ResolveResult("https://audio.example/700.mp3", "progressive", "audio/mpeg")),
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlayerController(bridge, parentScope = scope, ioDispatcher = Dispatchers.Unconfined, audioPlayer = audio)
+
+        controller.search("t")
+        yield()
+        controller.togglePlayPause() // start
+        yield()
+        audio.emit(PlaybackState(status = PlaybackStatus.PLAYING, source = audio.lastSource, positionMs = 10_000, durationMs = 100_000))
+        yield()
+        assertEquals(10_000L, controller.state.value.playbackPositionMs)
+
+        controller.beginScrub()
+        controller.scrubTo(0.5f)
+        yield()
+        // Simulate backend tick while user drags: position in state may update, but displayed position must follow scrub.
+        audio.emit(PlaybackState(status = PlaybackStatus.PLAYING, source = audio.lastSource, positionMs = 12_000, durationMs = 100_000))
+        yield()
+        val duringDrag = controller.state.value
+        assertEquals(0.5f, duringDrag.scrubFraction)
+        assertEquals(50_000L, duringDrag.displayPositionMs)
+        assertEquals(0.5f, duringDrag.progressFraction)
+
+        controller.commitScrub()
+        yield()
+        val after = controller.state.value
+        assertNull(after.scrubFraction)
+        assertEquals(50_000L, after.playbackPositionMs)
+        assertEquals(1, audio.seekCalls)
+        assertEquals(0.5f, audio.lastSeekFraction)
+
+        controller.close()
+        scope.cancel()
+    }
+
+    @Test
+    fun `next track while playing stops previous and starts next resolve playback`() = runBlocking {
+        val audio = FakeAudioPlayer()
+        val bridge = FakeCoreBridge(
+            searchJsonResult = """
+                [
+                  {"id": 1, "title": "A", "artist": "A", "duration": 100000, "artwork": "", "permalink": ""},
+                  {"id": 2, "title": "B", "artist": "B", "duration": 90000, "artwork": "", "permalink": ""}
+                ]
+            """.trimIndent(),
+            resolve = mapOf(
+                1L to ResolveResult("https://audio.example/1.mp3", "progressive", "audio/mpeg"),
+                2L to ResolveResult("https://audio.example/2.mp3", "progressive", "audio/mpeg"),
+            ),
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlayerController(bridge, parentScope = scope, ioDispatcher = Dispatchers.Unconfined, audioPlayer = audio)
+
+        controller.search("ab")
+        yield()
+        controller.togglePlayPause()
+        yield()
+        assertEquals("https://audio.example/1.mp3", (audio.lastSource as AudioSource.RemoteUrl).url)
+
+        controller.nextTrack()
+        yield()
+
+        val state = controller.state.value
+        assertEquals(1, state.selectedIndex)
+        assertEquals(2L, state.selectedTrack?.id)
+        assertEquals(2, audio.loadAndPlayCalls)
+        assertEquals("https://audio.example/2.mp3", (audio.lastSource as AudioSource.RemoteUrl).url)
+        assertTrue(audio.stopCalls >= 1)
+        assertEquals(PlaybackUiStatus.PLAYING, state.playbackStatus)
+
+        controller.close()
+        scope.cancel()
+    }
+
+    @Test
+    fun `close is idempotent and releases audio player`() = runBlocking {
+        val audio = FakeAudioPlayer()
+        val bridge = FakeCoreBridge(searchJsonResult = "[]")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlayerController(bridge, parentScope = scope, ioDispatcher = Dispatchers.Unconfined, audioPlayer = audio)
+
+        controller.close()
+        controller.close()
+
+        assertTrue(bridge.closed)
+        assertEquals(1, audio.closeCalls)
+        scope.cancel()
+    }
+
+    @Test
+    fun `demo track play reports honest unavailable source without crash`() = runBlocking {
+        val audio = FakeAudioPlayer()
+        val bridge = FakeCoreBridge(searchJsonResult = "[]")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlayerController(bridge, parentScope = scope, ioDispatcher = Dispatchers.Unconfined, audioPlayer = audio)
+
+        controller.togglePlayPause()
+        yield()
+
+        val state = controller.state.value
+        assertEquals(PlaybackUiStatus.ERROR, state.playbackStatus)
+        assertFalse(state.isPlaying)
+        assertTrue(state.playbackMessage?.contains("Нет доступного источника") == true)
+        assertEquals(0, audio.loadAndPlayCalls)
+
+        controller.close()
+        scope.cancel()
+    }
+
+    private class FakeAudioPlayer : AudioPlayer {
+        private val _state = MutableStateFlow(PlaybackState())
+        override val state: StateFlow<PlaybackState> = _state.asStateFlow()
+
+        var loadAndPlayCalls: Int = 0
+        var playCalls: Int = 0
+        var pauseCalls: Int = 0
+        var stopCalls: Int = 0
+        var seekCalls: Int = 0
+        var closeCalls: Int = 0
+        var lastSource: AudioSource? = null
+        var lastSeekFraction: Float? = null
+
+        fun emit(state: PlaybackState) {
+            _state.value = state
+        }
+
+        override fun loadAndPlay(source: AudioSource) {
+            loadAndPlayCalls++
+            lastSource = source
+            _state.value = PlaybackState(status = PlaybackStatus.PLAYING, source = source, positionMs = 0L, durationMs = 100_000L)
+        }
+
+        override fun play() {
+            playCalls++
+            val s = _state.value
+            _state.value = s.copy(status = PlaybackStatus.PLAYING, message = null)
+        }
+
+        override fun pause() {
+            pauseCalls++
+            val s = _state.value
+            _state.value = s.copy(status = PlaybackStatus.PAUSED)
+        }
+
+        override fun togglePlayPause() {
+            if (_state.value.status == PlaybackStatus.PLAYING) pause() else play()
+        }
+
+        override fun seekToFraction(fraction: Float) {
+            seekCalls++
+            lastSeekFraction = fraction
+            val s = _state.value
+            val dur = s.durationMs
+            val pos = if (dur > 0L) (dur * fraction.coerceIn(0f, 1f)).toLong() else 0L
+            _state.value = s.copy(positionMs = pos)
+        }
+
+        override fun stop() {
+            stopCalls++
+            _state.value = PlaybackState(status = PlaybackStatus.IDLE, source = _state.value.source)
+        }
+
+        override fun close() {
+            closeCalls++
+            _state.value = PlaybackState(status = PlaybackStatus.IDLE)
+        }
     }
 
     private class FakeCoreBridge(

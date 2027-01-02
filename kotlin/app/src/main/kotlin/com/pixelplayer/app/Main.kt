@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.pixelplayer.app.audio.AudioPlayerFactory
 import com.pixelplayer.core.CoreBridgeFactory
 
 /**
@@ -24,7 +25,12 @@ import com.pixelplayer.core.CoreBridgeFactory
  */
 fun main() = application {
     val assets = remember { loadPixelAssets() }
-    val controller = remember { PlayerController(CoreBridgeFactory.create()) }
+    val controller = remember {
+        PlayerController(
+            bridge = CoreBridgeFactory.create(),
+            audioPlayer = AudioPlayerFactory.create(),
+        )
+    }
     DisposableEffect(controller) {
         onDispose { controller.close() }
     }
@@ -50,6 +56,12 @@ fun main() = application {
                     onSearch = { controller.search() },
                     onSelectTrack = controller::selectTrack,
                     onResolveSelected = controller::resolveSelected,
+                    onPlayPause = controller::togglePlayPause,
+                    onNext = controller::nextTrack,
+                    onPrevious = controller::previousTrack,
+                    onSeekStart = controller::beginScrub,
+                    onSeekScrub = controller::scrubTo,
+                    onSeekCommit = controller::commitScrub,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

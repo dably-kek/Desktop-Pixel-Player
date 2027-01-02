@@ -13,6 +13,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -51,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -70,6 +75,17 @@ private fun formatTime(totalSeconds: Int): String {
     return "%d:%02d".format(m, sec)
 }
 
+private fun playbackStatusLabel(uiState: PlayerUiState): String {
+    return when (uiState.playbackStatus) {
+        PlaybackUiStatus.PLAYING -> "Играет"
+        PlaybackUiStatus.PAUSED -> "Пауза"
+        PlaybackUiStatus.LOADING -> "Загрузка аудио"
+        PlaybackUiStatus.BUFFERING -> "Буферизация"
+        PlaybackUiStatus.ERROR -> "Ошибка аудио"
+        PlaybackUiStatus.IDLE -> if (uiState.selectedTrack?.source == TrackSource.REMOTE) "Готово к воспроизведению" else "Demo preview"
+    }
+}
+
 @Composable
 fun PlayerScreen(
     assets: PixelAssets,
@@ -79,6 +95,12 @@ fun PlayerScreen(
     onSearch: () -> Unit = {},
     onSelectTrack: (Int) -> Unit = NOOP_SELECT,
     onResolveSelected: () -> Unit = {},
+    onPlayPause: () -> Unit = {},
+    onNext: () -> Unit = {},
+    onPrevious: () -> Unit = {},
+    onSeekScrub: (Float) -> Unit = {},
+    onSeekCommit: (Float) -> Unit = {},
+    onSeekStart: () -> Unit = {},
 ) {
     var isPlaying by remember { mutableStateOf(true) }
     var localIndex by remember { mutableIntStateOf(0) }
@@ -94,9 +116,13 @@ fun PlayerScreen(
     }
     val track = tracks[selectedTrack]
 
-    // Demo-only local motion so the wavy progress visibly moves in Playing state.
-    LaunchedEffect(track.id) { progress = 0f }
-    LaunchedEffect(isPlaying, track.id) {
+    // Demo-only local motion fallback when no external playback callbacks are wired.
+    val playbackWired = onPlayPause !== {} || onNext !== {} || onPrevious !== {} || onSeekCommit !== {}
+    LaunchedEffect(track.id, playbackWired) {
+        if (!playbackWired) progress = 0f
+    }
+    LaunchedEffect(isPlaying, track.id, playbackWired) {
+        if (playbackWired) return@LaunchedEffect
         while (isPlaying) {
             kotlinx.coroutines.delay(80)
             progress += 0.0025f
@@ -108,8 +134,14 @@ fun PlayerScreen(
         if (controlled) onSelectTrack(index) else localIndex = index
     }
 
-    val totalSeconds = (track.durationMs / 1000L).toInt().coerceAtLeast(0)
-    val elapsedLabel = formatTime((progress * totalSeconds).toInt())
+    val displayProgress = if (playbackWired) uiState.progressFraction else progress
+    val displayIsPlaying = if (playbackWired) uiState.isPlaying else isPlaying
+    val elapsedLabel = if (playbackWired) {
+        formatTime((uiState.displayPositionMs / 1000L).toInt())
+    } else {
+        val totalSeconds = (track.durationMs / 1000L).toInt().coerceAtLeast(0)
+        formatTime((progress * totalSeconds).toInt())
+    }
 
     Row(
         modifier = modifier
@@ -168,11 +200,14 @@ fun PlayerScreen(
                 )
 
                 WavyProgress(
-                    isPlaying = isPlaying,
-                    progress = progress,
+                    isPlaying = displayIsPlaying,
+                    progress = displayProgress,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(56.dp),
+                    onSeekStart = if (playbackWired) onSeekStart else null,
+                    onSeekScrub = if (playbackWired) onSeekScrub else null,
+                    onSeekCommit = if (playbackWired) onSeekCommit else null,
                     activeColor = colors.primary,
                     trackColor = colors.surfaceContainerHighest,
                     thumbColor = colors.primary,
@@ -183,6 +218,7 @@ fun PlayerScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                 ) {
                     val showMetaPill = maxWidth > 720.dp
+                    val rightLabel = if (playbackWired) formatTime((uiState.effectiveDurationMs / 1000L).toInt()) else track.durationLabel
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -200,7 +236,7 @@ fun PlayerScreen(
                                 shape = CircleShape,
                             ) {
                                 Text(
-                                    text = "MP3 · 128 kbps · 44.1 kHz",
+                                    text = if (playbackWired) playbackStatusLabel(uiState) else "MP3 · 128 kbps · 44.1 kHz",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.onSurfaceVariant,
                                     maxLines = 1,
@@ -212,7 +248,7 @@ fun PlayerScreen(
                             Spacer(Modifier.weight(1f))
                         }
                         Text(
-                            text = track.durationLabel,
+                            text = rightLabel,
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.onSurfaceVariant,
                             maxLines = 1,
@@ -222,18 +258,39 @@ fun PlayerScreen(
                     }
                 }
 
+                if (playbackWired && !uiState.playbackMessage.isNullOrBlank()) {
+                    Text(
+                        text = uiState.playbackMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (uiState.playbackStatus == PlaybackUiStatus.ERROR) colors.error else colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
                 TransportControls(
-                    isPlaying = isPlaying,
-                    onPlayPause = { isPlaying = !isPlaying },
+                    isPlaying = displayIsPlaying,
+                    onPlayPause = {
+                        if (playbackWired) onPlayPause() else isPlaying = !isPlaying
+                    },
                     onPrev = {
-                        val next = (selectedTrack - 1 + tracks.size) % tracks.size
-                        selectTrack(next)
-                        progress = 0f
+                        if (playbackWired) {
+                            onPrevious()
+                        } else {
+                            val next = (selectedTrack - 1 + tracks.size) % tracks.size
+                            selectTrack(next)
+                            progress = 0f
+                        }
                     },
                     onNext = {
-                        val next = (selectedTrack + 1) % tracks.size
-                        selectTrack(next)
-                        progress = 0f
+                        if (playbackWired) {
+                            onNext()
+                        } else {
+                            val next = (selectedTrack + 1) % tracks.size
+                            selectTrack(next)
+                            progress = 0f
+                        }
                     },
                     iconFont = assets.iconFont,
                     iconFilledFont = assets.iconFilledFont,
@@ -400,6 +457,9 @@ private fun WavyProgress(
     isPlaying: Boolean,
     progress: Float,
     modifier: Modifier = Modifier,
+    onSeekStart: (() -> Unit)? = null,
+    onSeekScrub: ((Float) -> Unit)? = null,
+    onSeekCommit: ((Float) -> Unit)? = null,
     activeColor: Color,
     trackColor: Color,
     thumbColor: Color,
@@ -424,7 +484,42 @@ private fun WavyProgress(
         label = "phase",
     )
 
-    Canvas(modifier = modifier) {
+    val seekEnabled = onSeekScrub != null || onSeekCommit != null
+    val seekModifier = if (!seekEnabled) {
+        modifier
+    } else {
+        modifier.pointerInput(onSeekStart, onSeekScrub, onSeekCommit) {
+            fun fractionForX(x: Float): Float {
+                val leftPad = 24.dp.toPx()
+                val rightPad = 24.dp.toPx()
+                val usableEnd = (size.width - rightPad).coerceAtLeast(leftPad)
+                val usableWidth = (usableEnd - leftPad).coerceAtLeast(1f)
+                return ((x - leftPad) / usableWidth).coerceIn(0f, 1f)
+            }
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                onSeekStart?.invoke()
+                var last = fractionForX(down.position.x)
+                onSeekScrub?.invoke(last)
+                down.consume()
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull() ?: break
+                    if (!change.pressed) {
+                        last = fractionForX(change.position.x)
+                        change.consume()
+                        break
+                    }
+                    last = fractionForX(change.position.x)
+                    onSeekScrub?.invoke(last)
+                    change.consume()
+                }
+                onSeekCommit?.invoke(last)
+            }
+        }
+    }
+
+    Canvas(modifier = seekModifier) {
         val midY = size.height / 2f
         val trackStroke = 6.dp.toPx()
         val activeStroke = 7.dp.toPx()

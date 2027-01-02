@@ -40,6 +40,8 @@ enum class SearchStatus { IDLE, LOADING, SUCCESS, ERROR }
 
 enum class ResolveStatus { IDLE, LOADING, SUCCESS, ERROR }
 
+enum class PlaybackUiStatus { IDLE, LOADING, PLAYING, PAUSED, BUFFERING, ERROR }
+
 data class ResolveUiState(
     val status: ResolveStatus = ResolveStatus.IDLE,
     val trackId: Long? = null,
@@ -59,8 +61,39 @@ data class PlayerUiState(
     val selectedIndex: Int = 0,
     val resolve: ResolveUiState = ResolveUiState(),
     val isBusy: Boolean = false,
+    val isPlaying: Boolean = false,
+    val playbackStatus: PlaybackUiStatus = PlaybackUiStatus.IDLE,
+    val playbackPositionMs: Long = 0L,
+    val playbackDurationMs: Long = 0L,
+    val playbackMessage: String? = null,
+    val scrubFraction: Float? = null,
 ) {
     val selectedTrack: TrackUiModel? get() = tracks.getOrNull(selectedIndex)
+
+    val effectiveDurationMs: Long
+        get() = when {
+            playbackDurationMs > 0L -> playbackDurationMs
+            else -> selectedTrack?.durationMs?.coerceAtLeast(0L) ?: 0L
+        }
+
+    val displayPositionMs: Long
+        get() {
+            val scrub = scrubFraction
+            val dur = effectiveDurationMs
+            return if (scrub != null && dur > 0L) {
+                (dur * scrub.coerceIn(0f, 1f)).toLong()
+            } else {
+                playbackPositionMs.coerceIn(0L, maxOf(dur, playbackPositionMs, 0L))
+            }
+        }
+
+    val progressFraction: Float
+        get() {
+            val dur = effectiveDurationMs
+            if (dur <= 0L) return 0f
+            val pos = displayPositionMs.coerceIn(0L, dur)
+            return (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+        }
 
     companion object {
         fun demoTracks(): List<TrackUiModel> = listOf(
