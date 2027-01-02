@@ -4,7 +4,7 @@ A desktop music player for Windows and Linux, written in Python with PySide6
 and distributed as a single executable (no Python installation needed for end
 users).
 
-**Current version:** `1.5.1` (see `VERSION`).
+**Current version:** `1.5.2` (see `VERSION`).
 
 > **Migration status (2027-01-01):** the PySide6 desktop line is archived at
 > `pyside6-v1.4.0-archive` / `archive/pyside6-v1.4.0` (commit `9787973`,
@@ -37,6 +37,9 @@ users).
 > playback state/position, scrub drag prevents progress jitter until commit,
 > cached/resolved sources are used when available, and unavailable sources are
 > reported in UI without crashes (resources are released idempotently on close).
+> Step 7 adds an external `mpv` audio backend (`MpvAudioPlayer`, IPC/socket,
+> auto-detected in PATH) for real formats (MP3/OGG/AAC/HLS/remote URLs), keeps
+> JavaSound/Noop fallbacks, and propagates active audio backend name/errors to UI.
 
 ## Features
 
@@ -234,13 +237,25 @@ is not built).
 The Kotlin preview (`kotlin/`) has a safe bridge over the same Rust core via
 `ffi_c` (JNA, no JNI glue). Step 5 wires it into a separate player
 state/controller layer (`PlayerController` / `StateFlow<PlayerUiState>`) for
-search, local cache/artwork checks and explicit resolve. Step 6 adds a real
-but safe playback layer (`AudioPlayer`): JavaSound-backed desktop playback with
-Noop fallback (`PIXEL_AUDIO_BACKEND=noop|off` or unavailable backend). Play/Pause,
-next/prev and WavyProgress seek are synced through `PlayerController`; seek drag
-uses a scrub state so timer updates do not jerk the thumb. Playback prefers local
-cached files and can resolve remote URLs on demand; unsupported/missing sources
-are surfaced as UI status/errors (no crash). No network call happens at startup.
+search, local cache/artwork checks and explicit resolve. Step 6/7 adds a real
+audio playback layer (`AudioPlayer`) with backend selection:
+
+- `PIXEL_AUDIO_BACKEND=mpv|auto` (default): use `mpv` (auto-detected in `PATH`,
+  IPC socket) for real formats (MP3/OGG/AAC/HLS/remote URLs); if `mpv` is not
+  found, fallback to JavaSound, then to Noop.
+- `PIXEL_AUDIO_BACKEND=javasound|java`: force JavaSound backend.
+- `PIXEL_AUDIO_BACKEND=noop|off|none|disabled`: disable audio (safe Noop backend).
+
+Play/Pause, next/prev and WavyProgress seek are synced through
+`PlayerController`; seek drag uses a scrub state so timer updates do not jerk the
+thumb. Playback prefers local cached files and can resolve remote URLs on demand;
+unsupported/missing sources and backend/process errors are surfaced as UI
+status/errors (no crash). The active audio backend name is shown in the UI.
+Child `mpv` process is terminated on `stop()`/`close()` (no zombie processes).
+No network call happens at startup.
+
+Optional runtime dependency for full format support: `mpv` installed and
+available in `PATH`.
 
 Build the native library for Kotlin/JNA (no PyO3):
 

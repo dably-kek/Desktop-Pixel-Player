@@ -54,6 +54,7 @@ data class ResolveUiState(
 data class PlayerUiState(
     val backendMode: BackendMode = BackendMode.FALLBACK,
     val backendReason: String? = null,
+    val audioBackendName: String = "noop",
     val query: String = "",
     val searchStatus: SearchStatus = SearchStatus.IDLE,
     val searchMessage: String? = null,

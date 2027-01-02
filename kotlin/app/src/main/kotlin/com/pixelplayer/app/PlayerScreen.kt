@@ -173,10 +173,13 @@ fun PlayerScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    BackendStatusPill(
-                        mode = uiState.backendMode,
-                        message = uiState.backendReason,
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        AudioBackendPill(name = uiState.audioBackendName)
+                        BackendStatusPill(
+                            mode = uiState.backendMode,
+                            message = uiState.backendReason,
+                        )
+                    }
                 }
 
                 CoverPlaceholder(
@@ -771,6 +774,25 @@ private fun BackendStatusPill(mode: BackendMode, message: String?) {
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = if (isNative) colors.onSecondaryContainer else colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun AudioBackendPill(name: String) {
+    val colors = MaterialTheme.colorScheme
+    val isReal = name == "mpv"
+    Surface(
+        color = if (isReal) colors.tertiaryContainer else colors.surfaceContainerHigh,
+        shape = CircleShape,
+    ) {
+        Text(
+            text = "Audio: $name",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (isReal) colors.onTertiaryContainer else colors.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),

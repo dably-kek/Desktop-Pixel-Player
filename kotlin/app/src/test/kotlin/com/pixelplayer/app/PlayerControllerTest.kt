@@ -347,6 +347,7 @@ class PlayerControllerTest {
     }
 
     private class FakeAudioPlayer : AudioPlayer {
+        override val backendName: String = "fake"
         private val _state = MutableStateFlow(PlaybackState())
         override val state: StateFlow<PlaybackState> = _state.asStateFlow()
 

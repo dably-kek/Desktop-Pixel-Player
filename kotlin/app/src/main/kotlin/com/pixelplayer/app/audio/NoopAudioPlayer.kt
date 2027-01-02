@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Safe fallback when no real audio backend is available. */
 class NoopAudioPlayer(
     private val reason: String = "Аудио-бэкенд недоступен",
+    override val backendName: String = "noop",
 ) : AudioPlayer {
     private val closed = AtomicBoolean(false)
     private val _state = MutableStateFlow(PlaybackState(status = PlaybackStatus.IDLE, message = reason))

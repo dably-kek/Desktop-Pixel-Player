@@ -23,6 +23,8 @@ import kotlin.math.roundToLong
  * as ERROR state (no crash). Designed as a safe optional backend.
  */
 class JavaSoundAudioPlayer : AudioPlayer {
+    override val backendName: String = "javasound"
+
     private val closed = AtomicBoolean(false)
     private val _state = MutableStateFlow(PlaybackState())
     override val state: StateFlow<PlaybackState> = _state.asStateFlow()

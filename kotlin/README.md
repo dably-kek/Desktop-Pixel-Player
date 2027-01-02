@@ -32,6 +32,13 @@ application at repository root.
   next/prev, seek по `WavyProgress` (scrub не дёргается во время drag), использование
   `cachedPath`/результата `resolve` при наличии, честный статус/ошибка при
   недоступном источнике/бэкенде, идемпотентное освобождение ресурсов в `close()`.
+- **Step 8 (2027-01-02, v1.5.2):** внешний аудио-бэкенд `mpv` (`MpvAudioPlayer`,
+  IPC через Unix socket, автоопределение в `PATH`) для реальных форматов
+  (MP3/OGG/AAC/HLS/remote URL). Фабрика выбирает backend:
+  `PIXEL_AUDIO_BACKEND=mpv|auto` (по умолчанию) -> mpv, иначе fallback на
+  JavaSound -> Noop; `javasound`/`noop`/`off` принудительно. Реальная
+  позиция/длительность публикуются из mpv, ошибки процесса/бинарника честно
+  попадают в UI, дочерний процесс завершается при `stop()`/`close()`.
 - Target stack: Kotlin/JVM + Compose Multiplatform Desktop (Material 3).
 - Baseline for migration decisions: `docs/adr/0001-kotlin-migration-and-rust-core.md`.
 - PySide6 archive baseline: tag `pyside6-v1.4.0-archive` / branch `archive/pyside6-v1.4.0` (commit `9787973`).
@@ -50,10 +57,14 @@ application at repository root.
   search/resolve requests are cancelled, and `CoreException`/parse errors degrade to
   UI messages while keeping demo tracks available.
 - Audio playback layer (`app/audio/`): `AudioPlayer` interface + `PlaybackState`,
-  safe `JavaSoundAudioPlayer` (desktop/JVM javax.sound) and `NoopAudioPlayer`
-  fallback. `AudioPlayerFactory` selects backend (`PIXEL_AUDIO_BACKEND=noop|off`
-  forces fallback). Controller uses cached file or resolved URL when available and
-  surfaces playback/source errors to UI without crashes.
+  `MpvAudioPlayer` (external `mpv` process over IPC Unix socket, real
+  MP3/OGG/AAC/HLS/remote URL support), `JavaSoundAudioPlayer` (desktop/JVM
+  javax.sound fallback) and `NoopAudioPlayer` (safe fallback).
+  `AudioPlayerFactory` selects backend via `PIXEL_AUDIO_BACKEND`:
+  `mpv|auto` (default, auto-detect `mpv` in `PATH`) -> fallback to JavaSound ->
+  Noop; `javasound|java` forces JavaSound; `noop|off|none|disabled` disables audio.
+  Controller uses cached file or resolved URL when available and surfaces backend
+  name / playback/process errors to UI without crashes.
 - M3 Expressive UI draft (demo preview + light state wiring):
   - tonal dark M3 surface roles (`surface` / `surfaceContainer*` / `primaryContainer`),
     no decorative 1px borders and no dirty drop-shadows;
@@ -162,6 +173,25 @@ JAVA_HOME=/usr/lib/jvm/java-21-openjdk ./gradlew --console=plain :app:classes :a
 
 The native smoke test is optional: it runs only when a built `pixel_core` library
 is found; otherwise it is skipped.
+
+## Audio backend (Kotlin preview)
+
+Audio is optional and selected by `AudioPlayerFactory`:
+
+- `PIXEL_AUDIO_BACKEND=mpv|auto` (default): use `mpv` if found in `PATH`
+  (`MpvAudioPlayer`, IPC socket). Supports local files and remote URLs/formats
+  that mpv supports (MP3/OGG/AAC/HLS/etc.). If mpv is missing, falls back to
+  `JavaSoundAudioPlayer`, then `NoopAudioPlayer`.
+- `PIXEL_AUDIO_BACKEND=javasound|java`: force JavaSound backend (limited formats,
+  depends on JVM/SPIs).
+- `PIXEL_AUDIO_BACKEND=noop|off|none|disabled`: disable audio.
+
+Runtime notes:
+- Active backend name is exposed in UI (`Audio: ...`).
+- Playback/process errors are reported through `PlaybackState.message` and shown in UI.
+- `MpvAudioPlayer` publishes real position/duration from mpv properties and
+  terminates the child process on `stop()`/`close()` (no zombie processes).
+- Optional system dependency for full real-format playback: `mpv`.
 
 ## Asset reuse
 

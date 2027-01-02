@@ -41,6 +41,9 @@ data class PlaybackState(
  * not throw from normal control methods (errors are reported via [state]).
  */
 interface AudioPlayer : AutoCloseable {
+    /** Stable backend id/name for UI diagnostics (e.g. "mpv", "javasound", "noop"). */
+    val backendName: String
+
     val state: StateFlow<PlaybackState>
 
     /** Loads a new source and starts playback. */

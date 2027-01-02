@@ -82,6 +82,7 @@ class PlayerController(
         return PlayerUiState(
             backendMode = mode,
             backendReason = reason,
+            audioBackendName = audioPlayer.backendName,
             searchMessage = if (mode == BackendMode.FALLBACK) {
                 "Нативное ядро недоступно — используется demo/fallback режим"
             } else {
