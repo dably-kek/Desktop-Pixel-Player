@@ -61,14 +61,47 @@ private fun loadFontFamily(
     fallback: FontFamily = FontFamily.SansSerif,
 ): FontFamily {
     val file = candidates.firstNotNullOfOrNull { path ->
-        val f = resolveAssetPath(path)
-        f
+        resolveAssetPath(path)
     } ?: return fallback
     return runCatching {
         // Compose Desktop can load a TTF as a single-file FontFamily.
         // Variable font is used when available; this keeps a safe fallback.
         FontFamily(androidx.compose.ui.text.platform.Font(file))
     }.getOrElse { fallback }
+}
+
+private fun loadGoogleSansFlexFamily(): FontFamily {
+    // Weighted static family for predictable Compose/Desktop weight mapping.
+    // Uses 24pt optical-size statics (UI-appropriate) with safe fallback.
+    val weights = listOf(
+        FontWeight.Normal to "GoogleSansFlex_24pt-Regular.ttf",
+        FontWeight.Medium to "GoogleSansFlex_24pt-Medium.ttf",
+        FontWeight.SemiBold to "GoogleSansFlex_24pt-SemiBold.ttf",
+        FontWeight.Bold to "GoogleSansFlex_24pt-Bold.ttf",
+    )
+    val fonts = weights.mapNotNull { (weight, name) ->
+        val file = resolveAssetPath(
+            "../assets/fonts/Google_Sans_Flex/static/$name",
+            "assets/fonts/Google_Sans_Flex/static/$name",
+        ) ?: return@mapNotNull null
+        runCatching {
+            androidx.compose.ui.text.platform.Font(file, weight = weight)
+        }.getOrNull()
+    }
+    if (fonts.size == weights.size) return FontFamily(fonts)
+
+    // Safe fallback when statics are missing: variable font, then SansSerif.
+    val variable = resolveAssetPath(
+        "../assets/fonts/Google_Sans_Flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf",
+        "assets/fonts/Google_Sans_Flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf",
+        "../assets/fonts/Google_Sans_Flex/GoogleSansFlex-VariableFont_ROND,opsz,slnt,wdth,wght.ttf",
+        "assets/fonts/Google_Sans_Flex/GoogleSansFlex-VariableFont_ROND,opsz,slnt,wdth,wght.ttf",
+    )
+    if (variable != null) {
+        return runCatching { FontFamily(androidx.compose.ui.text.platform.Font(variable)) }
+            .getOrElse { FontFamily.SansSerif }
+    }
+    return FontFamily.SansSerif
 }
 
 data class PixelAssets(
@@ -78,15 +111,7 @@ data class PixelAssets(
 )
 
 fun loadPixelAssets(): PixelAssets {
-    val uiFont = loadFontFamily(
-        candidates = listOf(
-            "../assets/fonts/Google_Sans_Flex/GoogleSansFlex-VariableFont_ROND,opsz,slnt,wdth,wght.ttf",
-            "assets/fonts/Google_Sans_Flex/GoogleSansFlex-VariableFont_ROND,opsz,slnt,wdth,wght.ttf",
-            "../assets/fonts/Google_Sans_Flex/static/GoogleSansFlex_24pt-Regular.ttf",
-            "../assets/fonts/Google_Sans_Flex/static/GoogleSansFlex_24pt-Medium.ttf",
-        ),
-        fallback = FontFamily.SansSerif,
-    )
+    val uiFont = loadGoogleSansFlexFamily()
     val iconFont = loadFontFamily(
         candidates = listOf(
             "../assets/icons/m3/MaterialSymbolsRounded-VariableFont_FILL,GRAD,opsz,wght.ttf",

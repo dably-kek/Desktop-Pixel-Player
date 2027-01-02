@@ -4,7 +4,7 @@ A desktop music player for Windows and Linux, written in Python with PySide6
 and distributed as a single executable (no Python installation needed for end
 users).
 
-**Current version:** `1.4.6` (see `VERSION`).
+**Current version:** `1.4.8` (see `VERSION`).
 
 > **Migration status (2027-01-01):** the PySide6 desktop line is archived at
 > `pyside6-v1.4.0-archive` / `archive/pyside6-v1.4.0` (commit `9787973`,
@@ -16,6 +16,11 @@ users).
 > preview visually (tonal-surface hierarchy, Google Sans Flex typography
 > contrast, M3 wavy progress with spring pause flattening, play/pause shape
 > morphing, pill track selection with round covers) with no new playback logic.
+> Step 3 applies a visual audit pass on the same preview (weighted Google Sans
+> Flex static font family 400/500/600/700 with safe fallback, stricter
+> tonal ladder, fixed 104dp play/pause morph radius tween, even transport
+> spacing, recalibrated wavy progress/thumb geometry, 3-slot timecode/meta row,
+> and library row sizing/shape polish) with no playback/SoundCloud logic.
 
 ## Features
 

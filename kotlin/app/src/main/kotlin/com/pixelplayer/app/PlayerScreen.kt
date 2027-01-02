@@ -1,5 +1,6 @@
 package com.pixelplayer.app
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -14,6 +15,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -48,6 +51,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -100,7 +104,7 @@ fun PlayerScreen(assets: PixelAssets, modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.surface)
+            .background(colors.surfaceContainerLowest)
             .padding(24.dp),
         horizontalArrangement = Arrangement.spacedBy(24.dp),
     ) {
@@ -143,30 +147,54 @@ fun PlayerScreen(assets: PixelAssets, modifier: Modifier = Modifier) {
                     progress = progress,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(32.dp),
+                        .height(56.dp),
                     activeColor = colors.primary,
                     trackColor = colors.surfaceContainerHighest,
                     thumbColor = colors.primary,
                     stopColor = colors.onSurfaceVariant.copy(alpha = 0.45f),
                 )
 
-                Row(
+                BoxWithConstraints(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = elapsedLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = track.durationLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                    )
+                    val showMetaPill = maxWidth > 720.dp
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = elapsedLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (showMetaPill) {
+                            Surface(
+                                color = colors.surfaceContainerHigh,
+                                shape = CircleShape,
+                            ) {
+                                Text(
+                                    text = "MP3 · 128 kbps · 44.1 kHz",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                        Text(
+                            text = track.durationLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
 
                 TransportControls(
@@ -198,7 +226,7 @@ fun PlayerScreen(assets: PixelAssets, modifier: Modifier = Modifier) {
             ) {
                 Text(
                     text = "Library",
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.headlineSmall,
                     color = colors.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -210,8 +238,6 @@ fun PlayerScreen(assets: PixelAssets, modifier: Modifier = Modifier) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-
-                Spacer(Modifier.height(4.dp))
 
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     itemsIndexed(demoTracks) { index, item ->
@@ -348,20 +374,23 @@ private fun WavyProgress(
 
     Canvas(modifier = modifier) {
         val midY = size.height / 2f
-        val trackStroke = 5.dp.toPx()
-        val activeStroke = 6.dp.toPx()
-        val wavelength = 46.dp.toPx()
-        val maxAmp = 5.5.dp.toPx() * amplitude
-        val endPadding = 6.dp.toPx()
-        val usableWidth = (size.width - endPadding).coerceAtLeast(0f)
-        val progressX = (usableWidth * progress.coerceIn(0f, 1f)).coerceIn(0f, usableWidth)
+        val trackStroke = 6.dp.toPx()
+        val activeStroke = 7.dp.toPx()
+        val wavelength = (size.width / 9f).coerceAtLeast(48.dp.toPx())
+        val maxAmp = 7.dp.toPx() * amplitude
+        val leftPad = 24.dp.toPx()
+        val rightPad = 24.dp.toPx()
+        val usableEnd = (size.width - rightPad).coerceAtLeast(leftPad)
+        val progressX = (leftPad + (usableEnd - leftPad) * progress.coerceIn(0f, 1f))
+            .coerceIn(leftPad, usableEnd)
 
         // Inactive track (straight).
-        if (progressX < usableWidth) {
+        val inactiveStart = (progressX + 28.dp.toPx()).coerceAtMost(usableEnd)
+        if (inactiveStart < usableEnd) {
             drawLine(
                 color = trackColor,
-                start = Offset(progressX + 8.dp.toPx(), midY),
-                end = Offset(usableWidth, midY),
+                start = Offset(inactiveStart, midY),
+                end = Offset(usableEnd, midY),
                 strokeWidth = trackStroke,
                 cap = StrokeCap.Round,
             )
@@ -370,20 +399,20 @@ private fun WavyProgress(
         // Small stop indicator at track end (M3 progress affordance).
         drawCircle(
             color = stopColor,
-            radius = 2.5.dp.toPx(),
-            center = Offset(usableWidth, midY),
+            radius = 4.dp.toPx(),
+            center = Offset(usableEnd, midY),
         )
 
         // Active track (wavy when playing, springs to straight when paused).
-        if (progressX > 0f) {
+        if (progressX > leftPad) {
             val path = Path()
-            var x = 0f
+            var x = leftPad
             val step = 2.dp.toPx().coerceAtLeast(2f)
             fun yAt(px: Float): Float {
-                val wave = sin((px / wavelength) * 2f * PI.toFloat() + phase)
+                val wave = sin(((px - leftPad) / wavelength) * 2f * PI.toFloat() + phase)
                 return midY + wave * maxAmp
             }
-            path.moveTo(0f, yAt(0f))
+            path.moveTo(leftPad, yAt(leftPad))
             while (x < progressX) {
                 x = (x + step).coerceAtMost(progressX)
                 path.lineTo(x, yAt(x))
@@ -398,7 +427,7 @@ private fun WavyProgress(
         // Thumb / position indicator.
         drawCircle(
             color = thumbColor,
-            radius = 6.dp.toPx(),
+            radius = 24.dp.toPx(),
             center = Offset(progressX, midY),
         )
     }
@@ -414,8 +443,10 @@ private fun TransportControls(
     iconFilledFont: FontFamily?,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 40.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SecondaryTransportButton(
@@ -451,28 +482,17 @@ private fun PlayPauseButton(
     iconFilledFont: FontFamily?,
 ) {
     val colors = MaterialTheme.colorScheme
-    // Shape morphing: rounder when paused (play action), squarer when playing (pause action).
-    // Spring gives a slight expressive overshoot/bounce.
+    // Shape morphing: rounder when paused (play affordance), squarer when playing (pause affordance).
+    // Fixed container size; only corner radius morphs for a stable M3 transport layout.
     val corner by animateDpAsState(
-        targetValue = if (isPlaying) 24.dp else 40.dp,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
+        targetValue = if (isPlaying) 34.dp else 52.dp,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "playPauseCorner",
-    )
-    val containerSize by animateDpAsState(
-        targetValue = if (isPlaying) 88.dp else 96.dp,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
-        label = "playPauseSize",
     )
 
     Surface(
         onClick = onClick,
-        modifier = Modifier.size(containerSize),
+        modifier = Modifier.size(104.dp),
         shape = RoundedCornerShape(corner),
         color = colors.primaryContainer,
         contentColor = colors.onPrimaryContainer,
@@ -483,7 +503,7 @@ private fun PlayPauseButton(
                 iconFont = iconFont,
                 iconFilledFont = iconFilledFont,
                 fallback = if (isPlaying) "⏸" else "▶",
-                size = 38.dp,
+                size = 64.dp,
                 color = colors.onPrimaryContainer,
                 filled = true,
             )
@@ -502,7 +522,7 @@ private fun SecondaryTransportButton(
     val colors = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
-        modifier = Modifier.size(58.dp),
+        modifier = Modifier.size(72.dp),
         shape = CircleShape,
         color = colors.surfaceContainerHighest,
         contentColor = colors.onSurface,
@@ -513,9 +533,9 @@ private fun SecondaryTransportButton(
                 iconFont = iconFont,
                 iconFilledFont = iconFilledFont,
                 fallback = fallback,
-                size = 26.dp,
+                size = 36.dp,
                 color = colors.onSurface,
-                filled = false,
+                filled = true,
             )
         }
     }
@@ -530,24 +550,24 @@ private fun TrackRow(
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val containerColor = if (selected) colors.secondaryContainer else colors.surfaceContainer
+    val containerColor = if (selected) colors.secondaryContainer else colors.surfaceContainerHigh
     val contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface
     val subColor = if (selected) colors.onSecondaryContainer.copy(alpha = 0.82f) else colors.onSurfaceVariant
 
     Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 76.dp),
         color = containerColor,
-        shape = RoundedCornerShape(28.dp),
+        shape = if (selected) CircleShape else RoundedCornerShape(20.dp),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            modifier = Modifier.padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Round cover (M3 expressive list selection cue).
             Surface(
-                modifier = Modifier.size(52.dp),
+                modifier = Modifier.size(56.dp),
                 shape = CircleShape,
                 color = if (selected) colors.primaryContainer else colors.surfaceContainerHighest,
             ) {
