@@ -33,8 +33,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,21 +61,7 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.PI
 import kotlin.math.sin
 
-private data class DemoTrack(
-    val title: String,
-    val artist: String,
-    val durationSeconds: Int,
-) {
-    val durationLabel: String
-        get() = formatTime(durationSeconds)
-}
-
-private val demoTracks = listOf(
-    DemoTrack("Neon Drift", "Pixel Player", 3 * 60 + 24),
-    DemoTrack("Midnight Signal", "Synth Archive", 4 * 60 + 1),
-    DemoTrack("Soft Static", "Low Frequency", 2 * 60 + 58),
-    DemoTrack("Afterglow", "Glass Waves", 3 * 60 + 47),
-)
+private val NOOP_SELECT: (Int) -> Unit = {}
 
 private fun formatTime(totalSeconds: Int): String {
     val s = totalSeconds.coerceAtLeast(0)
@@ -83,14 +71,32 @@ private fun formatTime(totalSeconds: Int): String {
 }
 
 @Composable
-fun PlayerScreen(assets: PixelAssets, modifier: Modifier = Modifier) {
+fun PlayerScreen(
+    assets: PixelAssets,
+    modifier: Modifier = Modifier,
+    uiState: PlayerUiState = PlayerUiState(),
+    onQueryChange: (String) -> Unit = {},
+    onSearch: () -> Unit = {},
+    onSelectTrack: (Int) -> Unit = NOOP_SELECT,
+    onResolveSelected: () -> Unit = {},
+) {
     var isPlaying by remember { mutableStateOf(true) }
-    var selectedTrack by remember { mutableIntStateOf(0) }
+    var localIndex by remember { mutableIntStateOf(0) }
     var progress by remember { mutableStateOf(0.37f) }
     val colors = MaterialTheme.colorScheme
 
+    val controlled = onSelectTrack !== NOOP_SELECT
+    val tracks = uiState.tracks.ifEmpty { PlayerUiState.demoTracks() }
+    val selectedTrack = if (controlled) {
+        uiState.selectedIndex.coerceIn(0, (tracks.size - 1).coerceAtLeast(0))
+    } else {
+        localIndex.coerceIn(0, (tracks.size - 1).coerceAtLeast(0))
+    }
+    val track = tracks[selectedTrack]
+
     // Demo-only local motion so the wavy progress visibly moves in Playing state.
-    LaunchedEffect(isPlaying, selectedTrack) {
+    LaunchedEffect(track.id) { progress = 0f }
+    LaunchedEffect(isPlaying, track.id) {
         while (isPlaying) {
             kotlinx.coroutines.delay(80)
             progress += 0.0025f
@@ -98,8 +104,12 @@ fun PlayerScreen(assets: PixelAssets, modifier: Modifier = Modifier) {
         }
     }
 
-    val track = demoTracks[selectedTrack]
-    val elapsedLabel = formatTime((progress * track.durationSeconds).toInt())
+    fun selectTrack(index: Int) {
+        if (controlled) onSelectTrack(index) else localIndex = index
+    }
+
+    val totalSeconds = (track.durationMs / 1000L).toInt().coerceAtLeast(0)
+    val elapsedLabel = formatTime((progress * totalSeconds).toInt())
 
     Row(
         modifier = modifier
@@ -119,14 +129,23 @@ fun PlayerScreen(assets: PixelAssets, modifier: Modifier = Modifier) {
                 verticalArrangement = Arrangement.spacedBy(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(
-                    text = "Now playing",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.Start),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Now playing",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    BackendStatusPill(
+                        mode = uiState.backendMode,
+                        message = uiState.backendReason,
+                    )
+                }
 
                 CoverPlaceholder(
                     modifier = Modifier
@@ -140,6 +159,12 @@ fun PlayerScreen(assets: PixelAssets, modifier: Modifier = Modifier) {
                 TrackHeader(
                     title = track.title,
                     artist = track.artist,
+                )
+
+                TrackStateRow(
+                    track = track,
+                    resolve = uiState.resolve,
+                    onResolve = onResolveSelected,
                 )
 
                 WavyProgress(
@@ -201,11 +226,13 @@ fun PlayerScreen(assets: PixelAssets, modifier: Modifier = Modifier) {
                     isPlaying = isPlaying,
                     onPlayPause = { isPlaying = !isPlaying },
                     onPrev = {
-                        selectedTrack = (selectedTrack - 1 + demoTracks.size) % demoTracks.size
+                        val next = (selectedTrack - 1 + tracks.size) % tracks.size
+                        selectTrack(next)
                         progress = 0f
                     },
                     onNext = {
-                        selectedTrack = (selectedTrack + 1) % demoTracks.size
+                        val next = (selectedTrack + 1) % tracks.size
+                        selectTrack(next)
                         progress = 0f
                     },
                     iconFont = assets.iconFont,
@@ -232,21 +259,46 @@ fun PlayerScreen(assets: PixelAssets, modifier: Modifier = Modifier) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "Local preview · ${demoTracks.size} tracks",
+                    text = when (uiState.searchStatus) {
+                        SearchStatus.SUCCESS -> "Результаты поиска · ${tracks.size} треков"
+                        SearchStatus.LOADING -> "Поиск..."
+                        SearchStatus.ERROR -> "Ошибка поиска · показаны доступные треки"
+                        SearchStatus.IDLE -> "Local preview · ${tracks.size} tracks"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
 
+                SearchRow(
+                    query = uiState.query,
+                    onQueryChange = onQueryChange,
+                    onSearch = onSearch,
+                    enabled = uiState.searchStatus != SearchStatus.LOADING,
+                )
+
+                if (!uiState.searchMessage.isNullOrBlank()) {
+                    Text(
+                        text = uiState.searchMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (uiState.searchStatus == SearchStatus.ERROR) colors.error else colors.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    itemsIndexed(demoTracks) { index, item ->
+                    itemsIndexed(tracks, key = { _, item -> "${item.source}:${item.id}" }) { index, item ->
                         TrackRow(
                             track = item,
                             selected = index == selectedTrack,
                             iconFont = assets.iconFont,
                             iconFilledFont = assets.iconFilledFont,
-                            onClick = { selectedTrack = index },
+                            onClick = {
+                                selectTrack(index)
+                                progress = 0f
+                            },
                         )
                     }
                 }
@@ -543,7 +595,7 @@ private fun SecondaryTransportButton(
 
 @Composable
 private fun TrackRow(
-    track: DemoTrack,
+    track: TrackUiModel,
     selected: Boolean,
     iconFont: FontFamily?,
     iconFilledFont: FontFamily?,
@@ -607,6 +659,133 @@ private fun TrackRow(
                 color = subColor,
                 maxLines = 1,
             )
+        }
+    }
+}
+
+@Composable
+private fun BackendStatusPill(mode: BackendMode, message: String?) {
+    val colors = MaterialTheme.colorScheme
+    val isNative = mode == BackendMode.NATIVE
+    val label = if (isNative) "Core: Native" else "Core: Fallback"
+    Surface(
+        color = if (isNative) colors.secondaryContainer else colors.surfaceContainerHigh,
+        shape = CircleShape,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (isNative) colors.onSecondaryContainer else colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun TrackStateRow(
+    track: TrackUiModel,
+    resolve: ResolveUiState,
+    onResolve: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val cacheLabel = when {
+        track.source != TrackSource.REMOTE -> "Demo track"
+        track.cachedPath != null -> "Audio cached"
+        else -> "Audio not cached"
+    }
+    val artLabel = when {
+        track.source != TrackSource.REMOTE -> null
+        track.artworkPath != null -> "art cached"
+        else -> "art miss"
+    }
+    val resolveLabel = when {
+        resolve.trackId != track.id -> "Resolve idle"
+        resolve.status == ResolveStatus.LOADING -> "Resolving..."
+        resolve.status == ResolveStatus.SUCCESS -> (resolve.kind ?: "Resolved")
+        resolve.status == ResolveStatus.ERROR -> "Resolve error"
+        else -> "Resolve idle"
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        StatusChip(text = cacheLabel)
+        if (artLabel != null) StatusChip(text = artLabel)
+        StatusChip(text = resolveLabel)
+        Spacer(Modifier.weight(1f))
+        if (track.source == TrackSource.REMOTE) {
+            TextButton(onClick = onResolve) {
+                Text("Resolve", maxLines = 1)
+            }
+        } else {
+            Text(
+                text = "локальный preview",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+
+    val detail = when {
+        resolve.trackId == track.id && !resolve.message.isNullOrBlank() -> resolve.message
+        track.source == TrackSource.REMOTE && track.cachedPath != null -> track.cachedPath
+        else -> null
+    }
+    if (!detail.isNullOrBlank()) {
+        Text(
+            text = detail,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (resolve.trackId == track.id && resolve.status == ResolveStatus.ERROR) colors.error else colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun StatusChip(text: String) {
+    val colors = MaterialTheme.colorScheme
+    Surface(color = colors.surfaceContainerHigh, shape = CircleShape) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+        )
+    }
+}
+
+@Composable
+private fun SearchRow(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onSearch: () -> Unit,
+    enabled: Boolean,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            label = { Text("Search SoundCloud", maxLines = 1) },
+            shape = RoundedCornerShape(16.dp),
+        )
+        TextButton(onClick = onSearch, enabled = enabled) {
+            Text(if (enabled) "Search" else "...", maxLines = 1)
         }
     }
 }

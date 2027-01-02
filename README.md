@@ -4,7 +4,7 @@ A desktop music player for Windows and Linux, written in Python with PySide6
 and distributed as a single executable (no Python installation needed for end
 users).
 
-**Current version:** `1.4.10` (see `VERSION`).
+**Current version:** `1.5.0` (see `VERSION`).
 
 > **Migration status (2027-01-01):** the PySide6 desktop line is archived at
 > `pyside6-v1.4.0-archive` / `archive/pyside6-v1.4.0` (commit `9787973`,
@@ -25,6 +25,12 @@ users).
 > JNA-based `NativeCoreBridge` with explicit path/env loading and
 > `FallbackCoreBridge` when the native library is unavailable (`PIXEL_SC_BACKEND`
 > / missing `.so/.dll/.dylib`), without wiring PlayerScreen to network/playback.
+> Step 5 connects `CoreBridge` to a separate Kotlin player state/controller
+> layer (`PlayerController` + `StateFlow` UI state): search (`searchJson` parsed
+> into lightweight UI models), local cache/artwork checks, and explicit resolve,
+> with async execution, request cancellation/race protection, CoreException to UI
+> mapping, and demo-track fallback so the preview starts without native core or
+> network.
 
 ## Features
 
@@ -220,8 +226,12 @@ is not built).
 ### Kotlin C ABI bridge (experimental)
 
 The Kotlin preview (`kotlin/`) has a safe bridge over the same Rust core via
-`ffi_c` (JNA, no JNI glue). It is intentionally **not** wired into
-`PlayerScreen.kt` and does not add network/playback logic.
+`ffi_c` (JNA, no JNI glue). Step 5 wires it into a separate player
+state/controller layer (`PlayerController` / `StateFlow<PlayerUiState>`) for
+search, local cache/artwork checks and explicit resolve. There is still no
+real audio playback and no network call at startup: search/resolve are
+user-triggered, and unavailable native core/network degrades to
+`FallbackCoreBridge` + demo tracks.
 
 Build the native library for Kotlin/JNA (no PyO3):
 
@@ -238,6 +248,7 @@ Runtime loading/fallback behavior (Kotlin side):
 - `PIXEL_CORE_LIB_DIR=/abs/path/to/dir` probes platform library names in that directory.
 - Otherwise the loader probes standard dev/release locations (`rust/target/{release,debug}`, `kotlin/native/`, common Linux lib dirs) and then falls back to JNA system lookup (`pixel_core`).
 - If the library cannot be loaded, `CoreBridgeFactory.create()` returns `FallbackCoreBridge` (safe no-op/unavailable behavior) instead of crashing the UI.
+- `PlayerController` maps `CoreException` / fallback status to UI messages, keeps demo tracks as a safe start state, and cancels stale search/resolve requests.
 
 Kotlin smoke/tests:
 

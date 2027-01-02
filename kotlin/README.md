@@ -19,6 +19,13 @@ application at repository root.
   `PlayerScreen.kt` — радиус thumb уменьшен с `24.dp` до `12.dp`, зазор до
   неактивного трека скорректирован пропорционально (`28.dp` -> `16.dp`), без
   изменения логики/рефакторинга.
+- **Step 6 (2027-01-02, v1.5.0):** `CoreBridge` подключён к отдельному state/controller
+  слою (`PlayerController` + `StateFlow<PlayerUiState>`, модели/парсер в `app/`):
+  поиск (`searchJson` -> лёгкие UI-модели с безопасным парсингом), проверка
+  кэша/обложки (`cachedPath`/`artworkPath`) и явный `resolve` для выбранного трека.
+  Вызовы идут асинхронно (off UI thread), быстрые поиски отменяют предыдущий запрос,
+  ошибки `CoreException`/fallback маппятся в состояние UI. Демо-треки остаются
+  стартовым/безопасным fallback, сеть/нативное ядро не требуются при запуске.
 - Target stack: Kotlin/JVM + Compose Multiplatform Desktop (Material 3).
 - Baseline for migration decisions: `docs/adr/0001-kotlin-migration-and-rust-core.md`.
 - PySide6 archive baseline: tag `pyside6-v1.4.0-archive` / branch `archive/pyside6-v1.4.0` (commit `9787973`).
@@ -31,7 +38,12 @@ application at repository root.
   regenerated with a local Gradle installation (`gradle wrapper`).
 - Compose Desktop entry point (`Main.kt`) + M3 theme/assets loader (`Theme.kt`) +
   preview screen (`PlayerScreen.kt`).
-- M3 Expressive UI draft (visual-only, demo state):
+- Player state/controller layer (`PlayerModels.kt`, `SearchJsonParser.kt`,
+  `PlayerController.kt`): `CoreBridge` is injected (native or fallback), state is
+  exposed as `StateFlow<PlayerUiState>`, bridge calls run off the UI thread, stale
+  search/resolve requests are cancelled, and `CoreException`/parse errors degrade to
+  UI messages while keeping demo tracks available.
+- M3 Expressive UI draft (demo preview + light state wiring):
   - tonal dark M3 surface roles (`surface` / `surfaceContainer*` / `primaryContainer`),
     no decorative 1px borders and no dirty drop-shadows;
   - strict tonal ladder: window `surfaceContainerLowest`, panes `surfaceContainerLow`,
@@ -55,9 +67,12 @@ application at repository root.
     56dp avatar, 12dp internal spacing.
 - Font/icon assets are loaded from `../assets/fonts/Google_Sans_Flex/` and
   `../assets/icons/m3/` with safe fallback (window must not crash if missing).
+- Minimal state indicators in UI: backend mode (Native/Fallback), search status/errors,
+  selected-track cache/resolve status and explicit Resolve action (no autoplay/network on startup).
 - No packaging/release wiring yet.
-- Rust C ABI bridge is available as an optional Kotlin-side adapter (`ffi_c`), but
-  not wired into the preview UI yet. Python/PyO3 contract remains intact in `../rust`.
+- Rust C ABI bridge is available as an optional Kotlin-side adapter (`ffi_c`) and is
+  wired through the state/controller layer (not directly from composables). Python/PyO3
+  contract remains intact in `../rust`.
 
 ## Bootstrap / smoke checks
 
@@ -82,7 +97,7 @@ gradle wrapper
 (`JAVA_HOME=/usr/lib/jvm/java-21-openjdk`) because the system default JDK 27 breaks
 Gradle/Kotlin script compilation for this Gradle version. Use JDK 17/21 for builds.
 
-## Rust C ABI bridge (Step 4)
+## Rust C ABI bridge (Step 4) + state wiring (Step 6)
 
 The Kotlin app can use the Rust core through the C ABI exported by
 `../rust/src/ffi_c.rs` (`--features ffi_c`, no PyO3). The bridge is optional and
