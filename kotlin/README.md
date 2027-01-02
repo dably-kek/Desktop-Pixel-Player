@@ -15,6 +15,10 @@ application at repository root.
 - **Step 4 (2027-01-02, v1.4.9):** safe Rust C ABI bridge adapter in Kotlin
   (`NativeCoreBridge` via JNA + `FallbackCoreBridge`) with explicit path/env
   loading and fallback mode; no PlayerScreen/network/playback wiring.
+- **Step 5 (2027-01-02, v1.4.10):** точечный визуальный фикс `WavyProgress` в
+  `PlayerScreen.kt` — радиус thumb уменьшен с `24.dp` до `12.dp`, зазор до
+  неактивного трека скорректирован пропорционально (`28.dp` -> `16.dp`), без
+  изменения логики/рефакторинга.
 - Target stack: Kotlin/JVM + Compose Multiplatform Desktop (Material 3).
 - Baseline for migration decisions: `docs/adr/0001-kotlin-migration-and-rust-core.md`.
 - PySide6 archive baseline: tag `pyside6-v1.4.0-archive` / branch `archive/pyside6-v1.4.0` (commit `9787973`).

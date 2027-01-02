@@ -385,7 +385,7 @@ private fun WavyProgress(
             .coerceIn(leftPad, usableEnd)
 
         // Inactive track (straight).
-        val inactiveStart = (progressX + 28.dp.toPx()).coerceAtMost(usableEnd)
+        val inactiveStart = (progressX + 16.dp.toPx()).coerceAtMost(usableEnd)
         if (inactiveStart < usableEnd) {
             drawLine(
                 color = trackColor,
@@ -427,7 +427,7 @@ private fun WavyProgress(
         // Thumb / position indicator.
         drawCircle(
             color = thumbColor,
-            radius = 24.dp.toPx(),
+            radius = 12.dp.toPx(),
             center = Offset(progressX, midY),
         )
     }
