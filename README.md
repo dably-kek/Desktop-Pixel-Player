@@ -4,7 +4,7 @@ A desktop music player for Windows and Linux, written in Python with PySide6
 and distributed as a single executable (no Python installation needed for end
 users).
 
-**Current version:** `1.5.2` (see `VERSION`).
+**Current version:** `1.5.3` (see `VERSION`).
 
 > **Migration status (2027-01-01):** the PySide6 desktop line is archived at
 > `pyside6-v1.4.0-archive` / `archive/pyside6-v1.4.0` (commit `9787973`,
@@ -40,6 +40,11 @@ users).
 > Step 7 adds an external `mpv` audio backend (`MpvAudioPlayer`, IPC/socket,
 > auto-detected in PATH) for real formats (MP3/OGG/AAC/HLS/remote URLs), keeps
 > JavaSound/Noop fallbacks, and propagates active audio backend name/errors to UI.
+> Step 8 adds a managed ffmpeg/ffplay fallback backend (`FfmpegAudioPlayer`:
+> `ffmpeg` + `pw-cat` pipe or `ffplay`) for local/remote/HLS playback when mpv is
+> unavailable, with backend selection via `PIXEL_AUDIO_BACKEND`
+> (`noop|javasound|ffmpeg|pipewire|mpv|auto`), clean child-process shutdown on
+> stop/pause/seek/close, and factory/process-error tests.
 
 ## Features
 

@@ -34,11 +34,16 @@ application at repository root.
   недоступном источнике/бэкенде, идемпотентное освобождение ресурсов в `close()`.
 - **Step 8 (2027-01-02, v1.5.2):** внешний аудио-бэкенд `mpv` (`MpvAudioPlayer`,
   IPC через Unix socket, автоопределение в `PATH`) для реальных форматов
-  (MP3/OGG/AAC/HLS/remote URL). Фабрика выбирает backend:
-  `PIXEL_AUDIO_BACKEND=mpv|auto` (по умолчанию) -> mpv, иначе fallback на
-  JavaSound -> Noop; `javasound`/`noop`/`off` принудительно. Реальная
-  позиция/длительность публикуются из mpv, ошибки процесса/бинарника честно
-  попадают в UI, дочерний процесс завершается при `stop()`/`close()`.
+  (MP3/OGG/AAC/HLS/remote URL). Реальная позиция/длительность публикуются из mpv,
+  ошибки процесса/бинарника честно попадают в UI, дочерний процесс завершается
+  при `stop()`/`close()`.
+- **Step 9 (2027-01-02, v1.5.3):** fallback-аудио бэкенд `FfmpegAudioPlayer`
+  (управляемые процессы `ffmpeg + pw-cat` pipe или `ffplay`) для локальных файлов
+  и remote/HLS URL, когда `mpv` недоступен. Фабрика: `noop/off/none/disabled` ->
+  Noop; `javasound|java` -> JavaSound; `ffmpeg|pipewire` -> ffmpeg/ffplay (fallback
+  JavaSound -> Noop); `mpv|auto` (по умолчанию) -> mpv, иначе ffmpeg/ffplay, иначе
+  JavaSound -> Noop. Позиция/статус/ошибки процессов пробрасываются в UI, дочерние
+  процессы завершаются при `stop()/pause()/seek()/close()` без зомби.
 - Target stack: Kotlin/JVM + Compose Multiplatform Desktop (Material 3).
 - Baseline for migration decisions: `docs/adr/0001-kotlin-migration-and-rust-core.md`.
 - PySide6 archive baseline: tag `pyside6-v1.4.0-archive` / branch `archive/pyside6-v1.4.0` (commit `9787973`).
@@ -57,14 +62,14 @@ application at repository root.
   search/resolve requests are cancelled, and `CoreException`/parse errors degrade to
   UI messages while keeping demo tracks available.
 - Audio playback layer (`app/audio/`): `AudioPlayer` interface + `PlaybackState`,
-  `MpvAudioPlayer` (external `mpv` process over IPC Unix socket, real
-  MP3/OGG/AAC/HLS/remote URL support), `JavaSoundAudioPlayer` (desktop/JVM
-  javax.sound fallback) and `NoopAudioPlayer` (safe fallback).
-  `AudioPlayerFactory` selects backend via `PIXEL_AUDIO_BACKEND`:
-  `mpv|auto` (default, auto-detect `mpv` in `PATH`) -> fallback to JavaSound ->
-  Noop; `javasound|java` forces JavaSound; `noop|off|none|disabled` disables audio.
-  Controller uses cached file or resolved URL when available and surfaces backend
-  name / playback/process errors to UI without crashes.
+  `MpvAudioPlayer` (external `mpv` process over IPC Unix socket), `FfmpegAudioPlayer`
+  (managed `ffmpeg`+`pw-cat` pipe or `ffplay` process fallback for local/remote/HLS),
+  `JavaSoundAudioPlayer` (desktop/JVM javax.sound fallback) and `NoopAudioPlayer`
+  (safe fallback). `AudioPlayerFactory` selects backend via `PIXEL_AUDIO_BACKEND`:
+  `noop|off|none|disabled` -> Noop; `javasound|java` -> JavaSound; `ffmpeg|pipewire`
+  -> ffmpeg/ffplay (fallback JavaSound -> Noop); `mpv|auto` (default) -> mpv, else
+  ffmpeg/ffplay, else JavaSound -> Noop. Controller uses cached file or resolved URL
+  when available and surfaces backend name / playback/process errors to UI without crashes.
 - M3 Expressive UI draft (demo preview + light state wiring):
   - tonal dark M3 surface roles (`surface` / `surfaceContainer*` / `primaryContainer`),
     no decorative 1px borders and no dirty drop-shadows;
@@ -181,7 +186,10 @@ Audio is optional and selected by `AudioPlayerFactory`:
 - `PIXEL_AUDIO_BACKEND=mpv|auto` (default): use `mpv` if found in `PATH`
   (`MpvAudioPlayer`, IPC socket). Supports local files and remote URLs/formats
   that mpv supports (MP3/OGG/AAC/HLS/etc.). If mpv is missing, falls back to
+  `FfmpegAudioPlayer` (`ffmpeg` + `pw-cat` pipe, or `ffplay`), then
   `JavaSoundAudioPlayer`, then `NoopAudioPlayer`.
+- `PIXEL_AUDIO_BACKEND=ffmpeg|pipewire`: force ffmpeg/ffplay backend (fallback to
+  JavaSound -> Noop). Useful on systems without mpv but with ffmpeg/PipeWire.
 - `PIXEL_AUDIO_BACKEND=javasound|java`: force JavaSound backend (limited formats,
   depends on JVM/SPIs).
 - `PIXEL_AUDIO_BACKEND=noop|off|none|disabled`: disable audio.
@@ -191,7 +199,11 @@ Runtime notes:
 - Playback/process errors are reported through `PlaybackState.message` and shown in UI.
 - `MpvAudioPlayer` publishes real position/duration from mpv properties and
   terminates the child process on `stop()`/`close()` (no zombie processes).
-- Optional system dependency for full real-format playback: `mpv`.
+- `FfmpegAudioPlayer` runs managed child processes (`ffmpeg` + `pw-cat` or
+  `ffplay`) and terminates them on `stop()/pause()/seek()/close()` to avoid
+  zombie processes; remote/HLS URLs are passed to ffmpeg/ffplay as inputs.
+- Optional system dependencies for full real-format playback: `mpv` (preferred)
+  or `ffmpeg` + `pw-cat` (PipeWire) / `ffplay`.
 
 ## Asset reuse
 

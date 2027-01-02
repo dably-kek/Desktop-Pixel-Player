@@ -6,28 +6,15 @@ import javax.sound.sampled.AudioSystem
 object AudioPlayerFactory {
     fun create(): AudioPlayer {
         val forced = System.getenv("PIXEL_AUDIO_BACKEND")?.trim()?.lowercase()
-        return when (forced) {
-            "noop", "off", "none", "disabled" ->
-                NoopAudioPlayer(reason = "Аудио отключено (PIXEL_AUDIO_BACKEND=$forced)", backendName = "noop")
-
-            "javasound", "java" ->
-                createJavaSoundOrNoop()
-
-            "mpv" ->
-                createMpvOrFallback(preferJavaSoundFallback = true)
-
-            "auto", null, "" ->
-                createMpvOrFallback(preferJavaSoundFallback = true)
-
-            else ->
-                // Unknown value: be safe and follow auto path (mpv -> javasound -> noop).
-                createMpvOrFallback(preferJavaSoundFallback = true)
-        }
+        return createForBackend(forced)
     }
 
     internal fun createForBackend(
         backend: String?,
         mpvAvailable: () -> String? = { resolveExecutable("mpv") },
+        ffmpegAvailable: () -> String? = { resolveExecutable("ffmpeg") },
+        pwCatAvailable: () -> String? = { resolveExecutable("pw-cat") },
+        ffplayAvailable: () -> String? = { resolveExecutable("ffplay") },
         javaSoundFactory: () -> AudioPlayer = { JavaSoundAudioPlayer() },
     ): AudioPlayer {
         val forced = backend?.trim()?.lowercase()
@@ -36,52 +23,92 @@ object AudioPlayerFactory {
                 NoopAudioPlayer(reason = "Аудио отключено (PIXEL_AUDIO_BACKEND=$forced)", backendName = "noop")
 
             "javasound", "java" ->
-                runCatching { javaSoundFactory() }.getOrElse { t ->
-                    NoopAudioPlayer("Аудио-бэкенд JavaSound недоступен: ${t.message ?: t::class.java.simpleName}")
-                }
+                createJavaSoundOrNoop(javaSoundFactory)
 
-            "mpv", "auto", null, "" -> {
-                val mpvPath = runCatching { mpvAvailable() }.getOrNull()
-                if (!mpvPath.isNullOrBlank()) {
-                    MpvAudioPlayer(mpvExecutable = mpvPath)
-                } else {
-                    runCatching { javaSoundFactory() }.getOrElse { t ->
-                        NoopAudioPlayer("Аудио-бэкенд недоступен (mpv не найден, JavaSound ошибка: ${t.message ?: t::class.java.simpleName})")
-                    }
-                }
-            }
+            "ffmpeg", "pipewire" ->
+                createFfmpegOrFallback(ffmpegAvailable, pwCatAvailable, ffplayAvailable, javaSoundFactory)
 
-            else -> {
-                val mpvPath = runCatching { mpvAvailable() }.getOrNull()
-                if (!mpvPath.isNullOrBlank()) {
-                    MpvAudioPlayer(mpvExecutable = mpvPath)
-                } else {
-                    runCatching { javaSoundFactory() }.getOrElse { t ->
-                        NoopAudioPlayer("Аудио-бэкенд недоступен (mpv не найден, JavaSound ошибка: ${t.message ?: t::class.java.simpleName})")
-                    }
-                }
-            }
+            "mpv" ->
+                createMpvOrFfmpegOrJavaSound(mpvAvailable, ffmpegAvailable, pwCatAvailable, ffplayAvailable, javaSoundFactory)
+
+            "auto", null, "" ->
+                createMpvOrFfmpegOrJavaSound(mpvAvailable, ffmpegAvailable, pwCatAvailable, ffplayAvailable, javaSoundFactory)
+
+            else ->
+                // Unknown value: follow auto path.
+                createMpvOrFfmpegOrJavaSound(mpvAvailable, ffmpegAvailable, pwCatAvailable, ffplayAvailable, javaSoundFactory)
         }
     }
 
-    private fun createMpvOrFallback(preferJavaSoundFallback: Boolean): AudioPlayer {
-        val mpvPath = resolveExecutable("mpv")
+    private fun createMpvOrFfmpegOrJavaSound(
+        mpvAvailable: () -> String?,
+        ffmpegAvailable: () -> String?,
+        pwCatAvailable: () -> String?,
+        ffplayAvailable: () -> String?,
+        javaSoundFactory: () -> AudioPlayer,
+    ): AudioPlayer {
+        val mpvPath = runCatching { mpvAvailable() }.getOrNull()
         if (!mpvPath.isNullOrBlank()) {
             return MpvAudioPlayer(mpvExecutable = mpvPath)
         }
-        if (!preferJavaSoundFallback) {
-            return NoopAudioPlayer("mpv не найден в PATH")
-        }
-        return createJavaSoundOrNoop(mpvMissing = true)
+        val ffmpegPlayer = createFfmpegPlayerOrNull(ffmpegAvailable, pwCatAvailable, ffplayAvailable)
+        if (ffmpegPlayer != null) return ffmpegPlayer
+        return createJavaSoundOrNoop(javaSoundFactory, mpvMissing = true, ffmpegMissing = true)
     }
 
-    private fun createJavaSoundOrNoop(mpvMissing: Boolean = false): AudioPlayer {
+    private fun createFfmpegOrFallback(
+        ffmpegAvailable: () -> String?,
+        pwCatAvailable: () -> String?,
+        ffplayAvailable: () -> String?,
+        javaSoundFactory: () -> AudioPlayer,
+    ): AudioPlayer {
+        val ffmpegPlayer = createFfmpegPlayerOrNull(ffmpegAvailable, pwCatAvailable, ffplayAvailable)
+        if (ffmpegPlayer != null) return ffmpegPlayer
+        return createJavaSoundOrNoop(javaSoundFactory, mpvMissing = false, ffmpegMissing = true)
+    }
+
+    internal fun createFfmpegPlayerOrNull(
+        ffmpegAvailable: () -> String? = { resolveExecutable("ffmpeg") },
+        pwCatAvailable: () -> String? = { resolveExecutable("pw-cat") },
+        ffplayAvailable: () -> String? = { resolveExecutable("ffplay") },
+    ): AudioPlayer? {
+        val ffmpeg = runCatching { ffmpegAvailable() }.getOrNull()?.takeIf { it.isNotBlank() }
+        val pwCat = runCatching { pwCatAvailable() }.getOrNull()?.takeIf { it.isNotBlank() }
+        val ffplay = runCatching { ffplayAvailable() }.getOrNull()?.takeIf { it.isNotBlank() }
+
+        if (ffmpeg != null && pwCat != null) {
+            return FfmpegAudioPlayer(
+                ffmpegExecutable = ffmpeg,
+                pwCatExecutable = pwCat,
+                ffplayExecutable = ffplay,
+                mode = FfmpegAudioPlayer.Mode.FFMPEG_PW_CAT,
+            )
+        }
+        if (ffplay != null) {
+            return FfmpegAudioPlayer(
+                ffmpegExecutable = ffmpeg ?: "ffmpeg",
+                pwCatExecutable = pwCat,
+                ffplayExecutable = ffplay,
+                mode = FfmpegAudioPlayer.Mode.FFPLAY,
+            )
+        }
+        return null
+    }
+
+    private fun createJavaSoundOrNoop(
+        javaSoundFactory: () -> AudioPlayer,
+        mpvMissing: Boolean = false,
+        ffmpegMissing: Boolean = false,
+    ): AudioPlayer {
         return try {
             // Best-effort probe; JavaSound may still work even when mixers list is odd.
             runCatching { AudioSystem.getMixerInfo().toList() }
-            JavaSoundAudioPlayer()
+            javaSoundFactory()
         } catch (t: Throwable) {
-            val prefix = if (mpvMissing) "mpv не найден; " else ""
+            val prefix = buildString {
+                if (mpvMissing) append("mpv не найден; ")
+                if (ffmpegMissing) append("ffmpeg/pw-cat/ffplay не найдены; ")
+            }
             NoopAudioPlayer("Аудио-бэкенд недоступен: ${prefix}${t.message ?: t::class.java.simpleName}")
         }
     }
